@@ -15,7 +15,7 @@ if (process.env.FLOWMUX_TEST_CHAT_ISOLATION) {
   for (const name of ['CONFIG', 'STATE', 'DATA', 'CACHE'])
     env['XDG_' + name + '_HOME'] = path.join(profile, name.toLowerCase())
 }
-if (process.env.FLOWMUX_TEST_WORK || process.env.FLOWMUX_TEST_NAVIGATION || process.env.FLOWMUX_TEST_OPTIONS)
+if (process.env.FLOWMUX_TEST_SWITCH || process.env.FLOWMUX_TEST_WORK || process.env.FLOWMUX_TEST_NAVIGATION || process.env.FLOWMUX_TEST_OPTIONS)
   process.env.FLOWMUX_DESKTOP_CWD = profile
 if (process.env.FLOWMUX_TEST_RICH || process.env.FLOWMUX_TEST_STREAM) process.env.FLOWMUX_DESKTOP_CWD = path.resolve(__dirname, '..')
 if (process.env.FLOWMUX_TEST_FEATURES || process.env.FLOWMUX_TEST_SHORTCUTS) {
@@ -100,6 +100,7 @@ if (
     process.env.FLOWMUX_TEST_SHORTCUTS === 'remap' ||
     process.env.FLOWMUX_TEST_OPTIONS ||
     (process.env.FLOWMUX_TEST_UPDATES && !process.env.FLOWMUX_TEST_USER_COPY) ||
+    process.env.FLOWMUX_TEST_SWITCH ||
     process.env.FLOWMUX_TEST_WORK)
 )
   result = run({ FLOWMUX_TEST_REOPEN: '1' })

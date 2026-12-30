@@ -165,6 +165,15 @@ Continue only if both waits print true. Use `browser --surface UUID title PANE` 
 - Use scroll with a ref and offsets or --pages. Media requests use an audio or video ref. Screenshot accepts a new, absolute local PNG destination from the CLI. Specify --element REF or --full-page for other capture modes. Captures run one at a time with a 64 MiB uncompressed bitmap limit. Full document captures use Chromium's built-in screenshot command through a temporary, tab-local debugger attachment. No debugging port is opened. Existing files are not overwritten. Screenshots can contain private information.
 - Use `file-chooser status` to find a pending page request. Select files under an explicit `--root` or cancel the request by ID. Use `record` with ffmpeg installed to capture a sampled MP4.
 
+### Switching between Claude Code and Codex
+
+In an active chat, click **⇄ Switch** next to Chat settings. Check the destination and access mode, then choose **Switch & send**. The tab, folder, earlier replies and current attachments stay in place. **Cancel switch** keeps the draft. **Hand off to another agent** still opens a separate tab.
+
+- Each switch starts a fresh provider session, including a return to the previous agent. **Review** shows the text to share. Flowmux includes recent complete exchanges up to 49,152 UTF-16 code units and the remaining message budget. Earlier images, tool logs, approvals and private answer fields are excluded. Messages can still contain secrets. Edit the text or choose **Share no history** to limit what goes to the new provider.
+- During a turn, **Queue** keeps the recipient on the message. The automatic preview updates after the current answer finishes. Editing the shared text freezes it. Queued switches wait for outstanding approvals and pause on failure or interruption. If delivery is uncertain, check the agent history before resending.
+- Model, effort and speed start at the destination defaults. Read-only and Plan use Plan. Standard access uses Claude's Ask or Codex's Workspace. Full Access requires a new confirmation. Switching does not undo changes already made to files.
+- Expand a switch marker for the transfer summary. Fork and rewind use the active session's checkpoints. Rewind cannot cross a switch. To fork an earlier segment, open that session in **Agent sessions**. Draft recovery includes recipients and any custom context in the local unencrypted profile.
+
 ### Chat turns and the message queue
 
 - Expand work in the transcript to inspect commands, reads, file changes and tool results. Consecutive items share a summary. Failed items open automatically. **Ctrl+F** (**Command+F** on macOS) also searches retained work details and expands matching groups. Claude child tools appear under their agent.

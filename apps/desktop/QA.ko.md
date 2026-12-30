@@ -52,6 +52,20 @@ FLOWMUX_TEST_UPDATES=1 FLOWMUX_TEST_USER_COPY=1 node test/run-ui.cjs
 
 새 필드나 단축키를 추가할 때 목록 대조만 갱신하면 실제 효과는 빠질 수 있다. 기존 대상과 새 대상에 각각 적용되는 시점, 재실행과 초기화 후 상태를 확인한다. 결함 수정 시 같은 입력으로 수정 전 실패와 수정 후 통과를 남긴다.
 
+## 같은 탭에서 에이전트 전환
+
+위 빌드 후 임시 프로필에서 아래 검사를 실행한다. Linux에서는 각 명령의 node 앞에 xvfb-run -a를 붙인다. Unix에서 FLOWMUX_TEST_CLI에 같은 빌드의 flowmuxctl 절대 경로를 지정하면 CLI가 보고하는 에이전트와 마지막 질문도 대조한다.
+
+```sh
+FLOWMUX_TEST_CHAT_HOST=1 FLOWMUX_TEST_SWITCH=1 node test/run-ui.cjs
+FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_SWITCH=1 node test/reconnect.cjs
+FLOWMUX_TEST_CHAT_HOST=1 FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_SWITCH=1 node test/reconnect.cjs
+```
+
+- [전환 검사](test/agent-switch-ui.cjs)에서 Claude → Codex → Claude를 같은 탭과 폴더에서 실행한다. 선택 취소 후 초안과 이미지, 승인 대기 중 대기열 수정·취소, 수신자, 직전 답변 전달, 인증 실패와 연결 종료 후 복원, 재시작 후 발송 횟수, 확대 권한 취소와 중단 후 대기 상태를 확인한다.
+- [비정상 종료 검사](test/reconnect-ui.cjs)에서 전환 도중 테스트 앱만 강제 종료한다. 채팅 호스트가 살아 있으면 기존 승인을 처리한다. 연결이 사라지면 이전 세션과 새 수신자 초안을 복원한다. 어느 경우에도 요청을 재전송하지 않는다. 별도 채팅 호스트는 Unix에서만 지원한다.
+- 위 검사는 로컬 제공자 대역과 실제 Electron 창을 이용한다. [단위 검사](test/agent-switch.test.cjs)는 공유 용량, 권한 대응, 과거 세션의 독립성, 체크포인트와 비용 집계를 확인한다.
+
 ## Linux 채팅 메모리 격리
 
 빌드 후 apps/desktop에서 별도 창과 임시 프로필로 [채팅 격리 검사](test/chat-isolation.cjs)를 실행한다.

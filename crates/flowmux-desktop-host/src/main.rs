@@ -426,6 +426,12 @@ enum Command {
         request: String,
         source: SurfaceId,
     },
+    ChatSwitch {
+        request: String,
+        id: SurfaceId,
+        from: String,
+        to: String,
+    },
     BrowserPopup {
         source: SurfaceId,
         id: SurfaceId,
@@ -1418,6 +1424,24 @@ impl Host {
                     .cli_close(pane, surface, Some(&expected))
                     .and_then(|()| self.publish())
                     .map(|()| serde_json::Value::Null);
+                return self.cli_reply(request, result);
+            }
+            ChatSwitch {
+                request,
+                id,
+                from,
+                to,
+            } => {
+                let result = s.locate(id).and_then(|(index, pane)| {
+                    ensure!(
+                        s.spaces[index].root.switch_chat_agent(pane, id, &from, &to),
+                        "Chat agent changed or unavailable"
+                    );
+                    Ok(serde_json::json!(id))
+                });
+                if result.is_ok() {
+                    self.out.layout(s)?;
+                }
                 return self.cli_reply(request, result);
             }
             ChatBranch { request, source } => {

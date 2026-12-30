@@ -74,6 +74,7 @@ function peers(chats, self, terminals = {}) {
     .filter(({ t }) => t.id !== self)
     .map(({ t, w }) => ({
       id: t.id,
+      agent: t.kind.agent,
       terminal: terminals[t.id],
       name: (terminals[t.id]?.agent || t.kind.agent) + '-' + t.id.slice(0, 8),
       label: w.name + ' / ' + t.title,

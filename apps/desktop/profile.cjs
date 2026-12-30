@@ -139,6 +139,7 @@ function imageIds(ids) {
 }
 function question(turn) {
   const row = { body: turn.prompt, own: true }
+  if (turn.switched) row.switched = turn.switched
   if (imageIds(turn.imageIds) && turn.imageIds.length) row.files = turn.imageIds
   if (turn.automatic) row.automatic = true
   if (Number.isSafeInteger(turn.at)) row.at = turn.at
@@ -326,6 +327,14 @@ function profile(dir, test, screen) {
           drafts.delete(id)
           dirtyDrafts()
         } else {
+          const agent = tabs.get(id).kind.agent
+          const recipient = name => name === agent || name === require('./agent-switch.cjs').otherAgent(agent)
+          if (!recipient(value.target)) delete value.target
+          if (value.shared !== undefined && typeof value.shared !== 'string') value.shared = ''
+          if (!Array.isArray(value.targets) || value.targets.length !== value.pending.length ||
+              !value.targets.every(recipient)) delete value.targets
+          if (!Array.isArray(value.contexts) || value.contexts.length !== value.pending.length ||
+              !value.contexts.every(text => text === null || typeof text === 'string')) delete value.contexts
           if (!imageIds(value.draftFiles)) delete value.draftFiles
           if (
             !Array.isArray(value.pendingFiles) ||
@@ -412,6 +421,28 @@ function profile(dir, test, screen) {
       // Status-only receipts belong to the original session, never to a provider checkpoint.
       return rows.slice(0, end).filter(row => !row.receiptOnly)
     },
+    // Native checkpoints and indices stay local. Pin each earlier transcript at the switch
+    // so reopening it independently cannot change this chat's context.
+    timeline(key, current = this.transcript(key)) {
+      const segments = [current]
+      const seen = new Set([key])
+      const cwd = this.sessions[key]?.cwd
+      for (let link = this.sessions[key]?.previousChat; link; link = this.sessions[link.key].previousChat) {
+        const source = this.sessions[link.key]
+        if (seen.has(link.key) || !source || source.cwd !== cwd ||
+            !Number.isSafeInteger(link.end) || link.end < 0) throw Error('Invalid chat history link.')
+        seen.add(link.key)
+        const rows = this.transcript(link.key).slice(0, link.end)
+        for (const row of rows) {
+          row.agent = source.provider
+          row.archived = true
+          delete row.checkpoint
+          delete row.fileSession
+        }
+        segments.push(rows)
+      }
+      return segments.reverse().flat()
+    },
     rewind(key, checkpoint) {
       if (!checkpoint) throw Error('A saved turn is required to rewind.')
       const rows = this.transcript(key, checkpoint)
@@ -419,6 +450,8 @@ function profile(dir, test, screen) {
       if (index < 0) throw Error('This turn is no longer available.')
       const prompt = rows[index]
       const before = rows.slice(0, index)
+      if (!before.length && this.sessions[key]?.previousChat)
+        throw Error('Cannot rewind across an agent switch.')
       const at = before.findLast((m) => m.own && !m.steered)?.checkpoint
       if (before.length && !at) throw Error('The preceding turn has no saved checkpoint.')
       const plan = { rows: before, at, draft: prompt.body, files: prompt.files || [] }

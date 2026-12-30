@@ -137,6 +137,9 @@ function account(c, { context, usage, elapsed }, previous) {
 // A host snapshot replaces the transcript, so its rows also replace the totals.
 function restoreUsage(chat, rows) {
   for (const key of ['context', 'cost', 'input', 'output', 'tokens', 'turnUsage']) chat[key] = undefined
-  for (const row of rows) if (row.stats) account(chat, row.stats)
+  for (const row of rows) {
+    if (row.switched) chat.context = undefined
+    if (row.stats) account(chat, row.stats)
+  }
 }
 module.exports = { account, ongoing, restoreUsage, chatDetail, outputImage, summary, updateWork, finishWork, matchesWork, mergeWork }

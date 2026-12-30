@@ -9,7 +9,10 @@ const example = (body) =>
   )
 const waiting = new Set(['q', 'p', 'c'])
 const isFork = process.argv.includes('--fork-session')
-const session_id = isFork ? process.argv[process.argv.indexOf('--session-id') + 1] : original
+const session_id = isFork ? process.argv[process.argv.indexOf('--session-id') + 1] :
+  process.env.FLOWMUX_TEST_SWITCH
+    ? process.argv.includes('--resume') ? process.argv[process.argv.indexOf('--resume') + 1] : require('node:crypto').randomUUID()
+    : original
 const request = (request_id, tool_name, input) =>
   send({
     type: 'control_request',
@@ -97,6 +100,16 @@ require('node:readline')
     } else if (event.type === 'user') {
       send({ type: 'system', subtype: 'init', session_id })
       const text = event.message.content[0].text
+      if (process.env.FLOWMUX_TEST_SWITCH) {
+        require('./agent-switch-ui.cjs').record('claude', text, session_id)
+        if (text.endsWith('Review now'))
+          require('node:assert/strict').equal(process.argv[process.argv.indexOf('--permission-mode') + 1], 'plan')
+        if (text.endsWith('Fail to connect'))
+          return send({ type: 'result', session_id, is_error: true, result: 'Sign in required' })
+        send({ type: 'assistant', uuid: require('node:crypto').randomUUID(),
+          message: { content: [{ type: 'text', text: '한글 응답' }] } })
+        return result(require('node:crypto').randomUUID())
+      }
       if (
         isFork &&
         text === '클로드 질문' &&

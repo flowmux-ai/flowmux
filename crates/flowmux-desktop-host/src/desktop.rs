@@ -415,6 +415,16 @@ fn branch_keeps_source_agent_and_path_even_after_a_tab_switch() {
     assert!(
         matches!(&surfaces[2].kind, SurfaceKind::Chat { agent, cwd: path, .. } if agent=="claude" && path==&cwd)
     );
+    let root = &mut layout.spaces[0].root;
+    assert!(!root.switch_chat_agent(first.pane, first.id, "claude", "codex"));
+    assert!(!root.switch_chat_agent(first.pane, id, "claude", "other"));
+    assert!(root.switch_chat_agent(first.pane, id, "claude", "codex"));
+    assert!(!root.switch_chat_agent(first.pane, id, "claude", "codex"));
+    assert_eq!(root.active_surface_id(first.pane), Some(child));
+    assert_eq!(root.surface_title(first.pane, id), Some("codex Chat"));
+    root.rename_surface(first.pane, id, "Design".into());
+    assert!(root.switch_chat_agent(first.pane, id, "codex", "claude"));
+    assert_eq!(root.surface_title(first.pane, id), Some("Design"));
 }
 
 #[test]

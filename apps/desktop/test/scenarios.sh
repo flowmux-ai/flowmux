@@ -41,6 +41,7 @@ hosted_chat_recovery() {
   # the sessions of a person using this Mac. Run it there only in CI.
   if [[ $os == linux || ( $os == macos && -n ${CI:-} ) ]]; then
     check FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_CHAT_HOST=1 node test/reconnect.cjs
+    check FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_CHAT_HOST=1 FLOWMUX_TEST_SWITCH=1 node test/reconnect.cjs
   fi
 }
 
@@ -104,6 +105,7 @@ workspace() {
 }
 
 chat() {
+  ui CHAT_HOST SWITCH
   ui CHAT_HOST CHAT_CLI
   [[ $os != linux ]] || ui CHAT_HOST CHAT_ISOLATION
   ui ACP
@@ -143,6 +145,7 @@ browser() {
   check FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_HOST_LOSS=1 node test/reconnect.cjs
   check FLOWMUX_TEST_CUT_TAIL=1 node test/reconnect.cjs
   check FLOWMUX_TEST_CHAT_RECOVERY=1 node test/reconnect.cjs
+  check FLOWMUX_TEST_CHAT_RECOVERY=1 FLOWMUX_TEST_SWITCH=1 node test/reconnect.cjs
   check FLOWMUX_TEST_CHAT_RECOVERY=renderer node test/reconnect.cjs
   hosted_chat_recovery
 }

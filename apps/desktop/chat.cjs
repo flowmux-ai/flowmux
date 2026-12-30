@@ -280,6 +280,7 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
     session.turn = null
     const update = (data) => post({ chat: id, ...data })
     const dead = !child.stdin.writable || child.exitCode != null || child.signalCode != null
+    if (turn.settings.switched && !session.thread && !reason) reason = 'Agent did not return a session ID.'
     // A failed answer does not end the work Claude runs in the background.
     if ((reason && !session.rpc?.running?.()) || !session.persistent || dead)
       close(id, !!reason, (!!reason && !turn.stopped) || (session.persistent && dead))
@@ -321,6 +322,7 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
         },
         turn: {
           prompt: turn.prompt,
+          ...(turn.settings.switched && { switched: turn.settings.switched }),
           at: turn.at,
           ...(turn.settings.imageIds?.length ? { imageIds: turn.settings.imageIds } : {}),
           ...(turn.automatic ? { automatic: true } : {}),
@@ -390,7 +392,8 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
         const { plan, access, trackUsage } = session
         return begin(session, prompt, { plan, access, trackUsage }, true)
       },
-      note: ({ work, limit }) => (work || limit) && post({ chat: id, ...(work ? { work } : { limit }) }),
+      note: ({ work, limit }) => sessions.get(id) === session &&
+        (work || limit) && post({ chat: id, ...(work ? { work } : { limit }) }),
       release: () => {
         if (sessions.get(id) === session && !session.turn) close(id)
       },
@@ -464,6 +467,12 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
     )
       throw Error('Invalid chat turn')
     const args = argumentsFor(provider, resume, settings)
+    let input = prompt
+    if (settings.switched) {
+      if (resume || settings.connectOnly || !['codex', 'claude'].includes(provider))
+        throw Error('Switching requires a fresh chat session.')
+      input = require('./agent-switch.cjs').switchInput(prompt, settings.switchContext)
+    }
     if (provider === 'cline') {
       if (prompt.includes('\0')) throw Error('Cline chat does not accept NUL characters.')
       if (!settings.clineAcp) {
@@ -499,7 +508,7 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
     Object.assign(session, { plan, access, trackUsage: settings.trackUsage })
     session.roles = JSON.stringify(settings.orchestrator)
     session.thread = resume
-    const { context, emit, finish } = begin(session, prompt, settings)
+    const { context, emit, finish } = begin(session, prompt, settings, false, input)
     try {
       if (session.persistent) session.rpc.start(context, emit, finish)
       else if (provider === 'cline')
@@ -518,7 +527,7 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
       finish(e.message)
     }
   }
-  function begin(session, prompt, settings, automatic = false) {
+  function begin(session, prompt, settings, automatic = false, input = prompt) {
     const { id, provider, cwd, thread: resume } = session
     const turn = {
       prompt,
@@ -620,7 +629,7 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
         options.chat_auto_allow_agents.includes(agent)
       )
     }
-    const context = { cwd, resume, settings, input: prompt, autoAllow }
+    const context = { cwd, resume, settings, input, autoAllow }
     const finish = (reason) => {
       if (session.turn !== turn) return
       // The process that runs background work also takes the next turn.
@@ -633,7 +642,8 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
       } else complete(session, reason)
     }
     if (!settings.connectOnly) {
-      onBegin?.(id, provider, cwd, resume, { body: prompt, own: true, files: settings.imageIds, ...(automatic && { automatic }) })
+      onBegin?.(id, provider, cwd, resume, { body: prompt, own: true, files: settings.imageIds,
+        ...(settings.switched && { switched: settings.switched }), ...(automatic && { automatic }) })
       emit({ status: 'working', name: provider, ...(automatic ? { automatic: prompt } : {}) })
     }
     return { context, emit, finish }
@@ -722,9 +732,11 @@ function chat(deliver, spawnChild = spawn, readOptions = () => ({}), profile, on
       } else complete(session, 'Stopped')
     },
     // Resolves once the agent process has exited.
-    detach(id) {
+    detach(id, switching = false) {
       const session = sessions.get(id)
       if (session?.turn) throw Error('Wait for the current turn to finish')
+      if (switching && session?.rpc?.running?.())
+        throw Error('Wait for background work to finish before switching agents.')
       close(id)
       const child = session?.child
       if (!child || child.exitCode != null || child.signalCode != null) return Promise.resolve()

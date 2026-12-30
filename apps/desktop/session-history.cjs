@@ -202,8 +202,8 @@ exports.historyPanels = function (settings, isolated) {
       if (q.action === 'preview')
         return {
           preview: settings
-            .transcript(key)
-            .map((m) => (m.own ? 'You' : provider) + '\n' + m.body)
+            .timeline(key)
+            .map((m) => (m.own ? 'You' : m.agent || provider) + '\n' + m.body)
             .join('\n\n'),
         }
       if (q.action === 'chat') return saved

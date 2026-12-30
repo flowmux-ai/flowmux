@@ -395,6 +395,13 @@ if (require.main === module) {
         if (attached) process.exit(5)
         attached = true
         send({ id, result: { thread: { id: threadId } } })
+      } else if (process.env.FLOWMUX_TEST_SWITCH && method === 'turn/start') {
+        const text = params.input[0].text
+        require('./agent-switch-ui.cjs').record('codex', text, threadId,
+          params.input.filter(item => item.type === 'localImage' && require('node:fs').existsSync(item.path)).length)
+        if (text.endsWith('Disconnect')) return process.exit(3)
+        send({ id, result: { turn: { id: turnId } } })
+        event('item/commandExecution/requestApproval', { command: 'Get-Date' }, 88)
       } else if (method === 'turn/start' && params.input[0].text === 'Parent prompt') {
         if (process.env.FLOWMUX_TEST_SIDE) require('node:assert/strict').equal(params.model, 'gpt-test')
         send({ id, result: { turn: { id: turnId } } })

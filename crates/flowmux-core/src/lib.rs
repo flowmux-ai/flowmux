@@ -749,6 +749,29 @@ impl Pane {
         true
     }
 
+    pub fn switch_chat_agent(
+        &mut self,
+        target: PaneId,
+        id: SurfaceId,
+        from: &str,
+        to: &str,
+    ) -> bool {
+        let Some(surface) = self.find_surface_mut(target, id) else {
+            return false;
+        };
+        let SurfaceKind::Chat { agent, .. } = &mut surface.kind else {
+            return false;
+        };
+        if agent != from || !matches!((from, to), ("claude", "codex") | ("codex", "claude")) {
+            return false;
+        }
+        *agent = to.into();
+        if !surface.title_locked {
+            self.reset_surface_title(target, id);
+        }
+        true
+    }
+
     pub fn reset_surface_title(&mut self, target: PaneId, surface_id: SurfaceId) -> bool {
         let Some(surface) = self.find_surface_mut(target, surface_id) else {
             return false;

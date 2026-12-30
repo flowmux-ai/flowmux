@@ -767,9 +767,31 @@ app.whenReady().then(async () => {
     return null
   }
   const observedHooks = new Set()
-  // Each chat's last non-plan turn settings, saved with its session for the
-  // next launch as GTK's save_settings does. A confirmation is never saved.
+  // Save non-plan settings with the session. A switch from read-only to Plan
+  // must also stay read-only after restart. A confirmation is never saved.
   const turnSettings = new Map()
+  const switches = new Map()
+  const { otherAgent, switchInput } = require('./agent-switch.cjs')
+  function pendingSwitch(id, session) {
+    const key = settings.sessionKey(session.provider, session.sessionId)
+    const previousChat = { key, end: settings.transcript(key).length }
+    switches.set(id, { session, previousChat })
+  }
+  function undoSwitch(id) {
+    const pending = switches.get(id)
+    if (!pending) return
+    const from = tabs.get(id)?.kind.agent
+    const to = pending.session.provider
+    // Stop and a lost start acknowledgement can race each other.
+    return pending.rollback ??= (async () => {
+      if (!from || from === to) return
+      await chat?.detach(id).catch(e => post({ error: e.message }))
+      if (tabs.has(id)) await openTab({ op: 'chatSwitch', id, from, to })
+    })().finally(() => {
+      switches.delete(id)
+      turnSettings.delete(id)
+    })
+  }
   const edits = new Map()
   function post(event) {
     if (event.presence && event.sessionId && event.process) observedHooks.add(event.name)
@@ -793,14 +815,31 @@ app.whenReady().then(async () => {
       }).catch(e => console.warn('Terminal exit dialog', e.message))
       return
     }
+    const switching = switches.get(event.chat)
+    if (switching && event.status && event.status !== 'working') {
+      // A new provider can issue a session ID before it rejects authentication.
+      // Keep the original binding until a completed exchange has been saved.
+      if (event.status === 'done') {
+        event.status = 'blocked'
+        event.error = switching.error || 'Could not save the new agent session. Check delivery before retrying.'
+      }
+      undoSwitch(event.chat).catch(e => post({ error: e.message })).finally(() =>
+        post({ ...event, name: switching.session.provider, disconnected: true }))
+      return
+    }
     if (event.reattached) {
       const restored = event.reattached
       const tab = tabs.get(event.chat)
       if (!tab || tab.kind.type !== 'chat') return
-      const key = restored.sessionId && settings.sessionKey(tab.kind.agent, restored.sessionId)
+      const key = switching?.previousChat.key ||
+        (restored.sessionId && settings.sessionKey(tab.kind.agent, restored.sessionId))
       const session = settings.sessions[key]
       const history = session && session.surface === event.chat && session.cwd === tab.kind.cwd
-        ? settings.transcript(key) : []
+        ? settings.timeline(key) : []
+      if (switching) {
+        restored.previous = { agent: session.provider, sessionId: session.sessionId, ...session.settings }
+        restored.sessionId = undefined
+      }
       restored.rows = attachments.restore(event.chat, [...history, restored.prompt,
         ...restored.answers])
     }
@@ -829,15 +868,26 @@ app.whenReady().then(async () => {
     }
     if (event.chat && event.sessionId && tabs.has(event.chat)) {
       const t = tabs.get(event.chat)
+      if (switching && !event.turn) {
+        if (event.outcome) return
+        delete event.sessionId
+        wc.send('desktop:event', event)
+        return
+      }
       // Legacy Cline validates its stricter CLI IDs before emitting them.
       if (
         t.kind.type === 'chat' &&
         require('./acp.cjs').validSession(t.kind.agent, event.sessionId, true)
       ) {
         try {
+          if (switching && settings.sessions[settings.sessionKey(t.kind.agent, event.sessionId)])
+            throw Error('The agent returned an existing session ID.')
+          if (switching && event.turn.switched?.plan)
+            turnSettings.set(t.id, { plan: true, access: event.turn.switched.access })
           settings.remember(
             {
               surface: t.id,
+              ...(switching && { previousChat: switching.previousChat }),
               provider: t.kind.agent,
               cwd: t.kind.cwd,
               sessionId: event.sessionId,
@@ -848,6 +898,10 @@ app.whenReady().then(async () => {
             },
             event.turn && { ...event.turn, stats: event.stats },
           )
+          if (switching) {
+            switches.delete(t.id)
+            wc.send('desktop:event', { chat: t.id, sessionId: event.sessionId })
+          }
           if (event.outcome) {
             settings.recordOutcome(t.kind.agent, event.sessionId, event.outcome, event.elapsed)
             return
@@ -860,6 +914,7 @@ app.whenReady().then(async () => {
               pulls: event.turn.pulls,
             })
         } catch (err) {
+          if (switching) switching.error = err.message
           wc.send('desktop:event', { error: 'Cannot save conversation: ' + err.message })
         }
         if (event.turn) return
@@ -920,9 +975,23 @@ app.whenReady().then(async () => {
       require('./verification.cjs').prune(tabs)
       pages?.prune(tabs)
       for (const id of preparing.keys()) if (!tabs.has(id)) preparing.delete(id)
+      for (const id of switches.keys()) if (!tabs.has(id)) switches.delete(id)
+      if (restoring) {
+        // A crash can leave the host showing the target before its first turn commits.
+        for (const s of Object.values(settings.sessions)) {
+          const kind = tabs.get(s.surface)?.kind
+          if (kind?.type === 'chat' && kind.cwd === s.cwd && kind.agent === otherAgent(s.provider))
+            pendingSwitch(s.surface, s)
+        }
+      }
       if (restoring && hostedChat) {
         attachingChat = conversations().restore(tabs).catch(e => post({ error: e.message }))
       } else chat?.prune(tabs)
+      if (restoring && switches.size) {
+        attachingChat = Promise.resolve(attachingChat).then(async () => {
+          for (const id of switches.keys()) if (!chat?.busy(id)) await undoSwitch(id)
+        }).catch(e => post({ error: e.message }))
+      }
       for (const id of edits.keys()) if (!tabs.has(id)) edits.delete(id)
       for (const id of turnSettings.keys()) if (!tabs.has(id)) turnSettings.delete(id)
       attachments.prune(tabs)
@@ -1609,6 +1678,8 @@ app.whenReady().then(async () => {
     if (tab.kind.type === 'chat') {
       if (attachingChat) await attachingChat
       conversations()
+      if (switches.has(q.id) && ['chat', 'steerChat', 'newConversation', 'forkChat', 'continueInTerminal', 'endChat'].includes(q.op))
+        throw Error('Wait for the agent switch to finish.')
       if (q.op === 'chatMedia') {
         const target = q.path.startsWith('flowmux-image:')
           ? require('./tool-images.cjs').outputPath(app.getPath('userData'), q.path)
@@ -1678,6 +1749,10 @@ app.whenReady().then(async () => {
       }
       if (preparing.has(q.id)) {
         if (q.op === 'stopChat') {
+          if (preparing.get(q.id).switched) {
+            preparing.get(q.id).cancelled = true
+            return chat.stop(q.id)
+          }
           preparing.delete(q.id)
           post({ chat: q.id, name: tab.kind.agent, status: 'idle', activity: 'Stopped' })
           return
@@ -1767,6 +1842,7 @@ app.whenReady().then(async () => {
                   rewind ? rewind.at : q.checkpoint,
                 )
           if (!valid()) throw Error('The original conversation changed.')
+          if (next && parent?.previousChat) next.previousChat = parent.previousChat
           if (next && settings.sessions[settings.sessionKey(agent, next.sessionId)])
             throw Error('Session already exists')
           if (q.rewindFiles === true) {
@@ -1794,6 +1870,7 @@ app.whenReady().then(async () => {
             if (!restored) return { cancelled: true }
             if (!valid()) throw Error('Files restored, but the original conversation changed.')
           }
+          const visible = parent?.previousChat ? settings.timeline(sessionKey, rows) : rows
           if (rewind) {
             // Rebind this surface only after the provider fork succeeds. Never
             // submit the restored prompt or overwrite the original history.
@@ -1806,8 +1883,8 @@ app.whenReady().then(async () => {
             else settings.detachChat(q.id)
             await chat.detach(q.id)
             attachments.clear(q.id)
-            attachments.restore(q.id, rows, rewind.files)
-            return { rows, sessionId: next?.sessionId, draft: rewind.draft, files: rewind.files }
+            attachments.restore(q.id, visible, rewind.files)
+            return { rows: visible, sessionId: next?.sessionId, draft: rewind.draft, files: rewind.files }
           }
           const child = await ctl.branchChat(q.id)
           if (child?.error) throw Error(child.error.message)
@@ -1815,14 +1892,14 @@ app.whenReady().then(async () => {
           if (!valid() || target?.type !== 'chat' || target.agent !== agent || target.cwd !== cwd)
             throw Error('Could not open a copy of the conversation.')
           if (next) settings.remember({ ...next, surface: child }, undefined, rows)
-          attachments.restore(child, rows, files)
+          attachments.restore(child, visible, files)
           // Publish only after the host has identified this exact child.
           // Neither side questions nor permissions enter the parent's history.
           const { model, effort, speed, access, plan, orchestrator } = q.preferences || {}
           post({
             chat: child,
             branch: {
-              rows,
+              rows: visible,
               sessionId: next?.sessionId,
               question: question && { prompt: question.prompt, files },
             },
@@ -1864,6 +1941,14 @@ app.whenReady().then(async () => {
         return job
       }
       if (q.op === 'transcript') {
+        if (switches.has(q.id)) return []
+        const current = tabs.get(q.id)?.kind
+        if (current?.agent !== tab.kind.agent && current?.type === 'chat') {
+          const key = settings.sessionKey(current.agent, q.sessionId)
+          if (settings.sessions[key]?.surface === q.id && settings.sessions[key].cwd === current.cwd)
+            return attachments.restore(q.id, settings.timeline(key))
+          return []
+        }
         const s = settings.sessions[sessionKey]
         if (!s || s.cwd !== tab.kind.cwd || s.provider !== tab.kind.agent) return []
         if (s.surface !== q.id) {
@@ -1873,11 +1958,19 @@ app.whenReady().then(async () => {
           attachments.clear(q.id)
           settings.remember({ ...s, surface: q.id })
         }
-        return attachments.restore(q.id, settings.transcript(sessionKey))
+        return attachments.restore(q.id, settings.timeline(sessionKey))
       }
     }
     async function submitChat() {
-      const input = await attachments.resolve(q.id, q.files ?? [], tab.kind.agent)
+      const from = tab.kind.agent
+      const agent = q.agent ?? from
+      if (agent !== from && (!q.switched || agent !== otherAgent(from))) throw Error('Chat agent changed.')
+      if (q.switched) {
+        if (q.op !== 'chat' || agent === from || q.switched.from !== from || !q.resume || q.connectOnly ||
+            q.model || q.effort || q.speed || q.orchestrator) throw Error('Invalid agent switch.')
+        switchInput(q.prompt, q.switchContext)
+      }
+      const input = await attachments.resolve(q.id, q.files ?? [], agent)
       if (!tabs.has(q.id)) throw Error('Chat closed')
       if (q.op === 'steerChat') {
         const result = await chat.steer(q.id, q.key, {
@@ -1904,12 +1997,12 @@ app.whenReady().then(async () => {
       )
         throw Error('Resume this conversation from Agent sessions')
       const { agentDirectory, chatEnv } = require('./chat.cjs')
-      const agentDir = test ? undefined : await agentDirectory(tab.kind.agent)
+      const agentDir = test ? undefined : await agentDirectory(agent)
       const acpArgs =
         !test && !chat.busy(q.id)
           ? await require('./acp.cjs').acpArguments(
-              tab.kind.agent,
-              chatEnv(tab.kind.agent, process.env, { agentDir }),
+              agent,
+              chatEnv(agent, process.env, { agentDir }),
             )
           : undefined
       // Cline 3's --id forces the TUI. Prefer its ACP transport, keeping
@@ -1936,7 +2029,27 @@ app.whenReady().then(async () => {
         ...(daemon.cliToken ? { cliToken: daemon.cliToken } : {}),
         ...require('./transport.cjs').bundledCli(),
       }
-      await chat.start(q.id, tab.kind.agent, tab.kind.cwd, q.prompt, q.resume, {
+      if (q.switched) {
+        if (!test && process.platform !== 'win32' && !agentDir)
+          throw Error('Install ' + agent + ' before switching.')
+        if (q.cancelled) return
+        await chat.detach(q.id, true)
+        if (q.cancelled || preparing.get(q.id) !== q) return
+        if (tabs.get(q.id)?.kind.agent !== from || settings.sessions[resumeKey]?.surface !== q.id)
+          throw Error('The original chat changed.')
+        pendingSwitch(q.id, session)
+        await openTab({ op: 'chatSwitch', id: q.id, from, to: agent })
+        if (q.cancelled || preparing.get(q.id) !== q) return
+        if (tabs.get(q.id)?.kind.agent !== agent) throw Error('Chat agent changed.')
+        turnSettings.delete(q.id)
+      }
+      await chat.start(q.id, agent, tab.kind.cwd, q.prompt, q.switched ? undefined : q.resume, {
+        ...(q.switched && {
+          switched: { from, edited: q.switched.edited === true,
+            included: Number(q.switched.included) || 0, omitted: Number(q.switched.omitted) || 0,
+            shared: !!q.switchContext, plan: q.plan === true, access: q.access },
+          switchContext: q.switchContext,
+        }),
         acpArgs,
         connectOnly: q.connectOnly === true,
         orchestrator,
@@ -1948,9 +2061,9 @@ app.whenReady().then(async () => {
         plan: q.plan === true,
         access: typeof q.access === 'string' ? q.access : undefined,
         trackUsage: !test,
-        usageTotal: session?.usageTotal,
-        forkFrom: session?.pendingFork ? session.parentId : undefined,
-        forkAt: session?.pendingFork ? session.forkAt : undefined,
+        usageTotal: q.switched ? undefined : session?.usageTotal,
+        forkFrom: !q.switched && session?.pendingFork ? session.parentId : undefined,
+        forkAt: !q.switched && session?.pendingFork ? session.forkAt : undefined,
         ...input,
       })
       if (q.plan !== true && tabs.has(q.id)) {
@@ -1972,7 +2085,12 @@ app.whenReady().then(async () => {
       preparing.set(q.id, q)
       try {
         await submitChat()
+        if (q.cancelled && !chat.busy(q.id) && preparing.get(q.id) === q) {
+          await undoSwitch(q.id)
+          post({ chat: q.id, name: tab.kind.agent, status: 'idle', activity: 'Stopped' })
+        }
       } catch (err) {
+        if (q.switched) await undoSwitch(q.id)
         if (preparing.get(q.id) === q) throw err
       } finally {
         if (preparing.get(q.id) === q) preparing.delete(q.id)

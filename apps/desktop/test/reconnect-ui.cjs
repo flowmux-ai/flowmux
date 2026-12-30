@@ -28,7 +28,8 @@ module.exports = async (win, paths, post, state) => {
       await wait(() => js('!!document.querySelector(".xterm")'))
       const space = state().spaces[0]
       const pid = state().pids[space.root.content.active]
-      await send({ op: 'surface', pane: space.focus, kind: 'chat', value: 'codex' })
+      await send({ op: 'surface', pane: space.focus, kind: 'chat',
+        value: process.env.FLOWMUX_TEST_SWITCH ? 'claude' : 'codex' })
       await wait(() => js('!!' + field))
       const type = async (value) => {
         await js(
@@ -44,7 +45,13 @@ module.exports = async (win, paths, post, state) => {
       const submit = () => js("document.querySelector('.compose .ok').click()")
       const attach = (n) =>
         require('./chat-image.cjs')(js, (code) => wait(() => js(code)), 'paste', n)
-      if (process.env.FLOWMUX_TEST_CHAT_HOST) {
+      const switchAgent = () => js('document.querySelector(\'[aria-label="Switch agent"]\').click()')
+      if (process.env.FLOWMUX_TEST_SWITCH) {
+        await type('Design')
+        await submit()
+        await wait(() => js("document.querySelector('.chat-time')?.innerText.startsWith('Took')"))
+        await switchAgent()
+      } else if (process.env.FLOWMUX_TEST_CHAT_HOST) {
         await type('Later message')
         await submit()
         await wait(() => js("document.querySelector('.chat-context')?.innerText==='20%'"))
@@ -54,6 +61,7 @@ module.exports = async (win, paths, post, state) => {
       await type('Parent prompt')
       await submit()
       await wait(() => js('!!document.querySelector(".chat-approval")'))
+      if (process.env.FLOWMUX_TEST_SWITCH) await switchAgent()
       await type('Queued once')
       await submit()
       await attach(2)
@@ -86,6 +94,17 @@ module.exports = async (win, paths, post, state) => {
     if (process.env.FLOWMUX_TEST_CHAT_HOST) {
       await wait(() => js("!!document.querySelector('.chat-approval')"))
       assert.equal(await js("document.querySelectorAll('.queued').length"), 2)
+      if (process.env.FLOWMUX_TEST_SWITCH) {
+        assert.match(await js("document.querySelector('.queued').innerText"), /Claude Code.*Queued once/)
+        assert.equal(await js("document.querySelectorAll('.switch-marker').length"), 1)
+        await js("Array.from(document.querySelectorAll('.chat-approval button')).find(b=>b.innerText==='Deny').click()")
+        await wait(() => js("document.querySelector('.chat-time')?.innerText.startsWith('Took')"))
+        assert.equal(await js("document.querySelectorAll('.question').length"), 2)
+        assert.equal(fs.readFileSync(path.join(profile, 'deliveries.jsonl'), 'utf8').trim().split('\n').length, 2)
+        assert.equal(await js(field + '.value'), '미전송 초안')
+        console.log('Reattached an in-progress switch with its approval, draft and queued recipients')
+        return
+      }
       assert.deepEqual(
         await js("Array.from(document.querySelectorAll('.question'), q=>q.innerText.split('\\n')[0])"),
         ['Later message', 'Parent prompt'],
@@ -98,6 +117,16 @@ module.exports = async (win, paths, post, state) => {
       return
     }
     assert.equal(await js("document.querySelectorAll('.queued').length"), 3)
+    if (process.env.FLOWMUX_TEST_SWITCH) {
+      await wait(() => state().spaces[0].root.content.surfaces.find(t => t.id === chat)?.kind.agent === 'claude')
+      await wait(() => js("document.querySelector('.transcript')?.innerText.includes('한글 응답')"))
+      await wait(() => js("document.querySelector('.switch-preview')?.innerText.includes('Codex')"))
+      assert.equal(await js("document.querySelectorAll('.question').length"), 1)
+      assert.match(await js("document.querySelector('.queued').innerText"), /Codex.*Parent prompt/)
+      assert.equal(fs.readFileSync(path.join(profile, 'deliveries.jsonl'), 'utf8').trim().split('\n').length, 2)
+      console.log('Recovered the previous chat after the switch process was lost, without replay')
+      return
+    }
     await wait(() => js("document.querySelector('.compose .files img')?.naturalWidth>0"))
     assert.deepEqual(
       await js(

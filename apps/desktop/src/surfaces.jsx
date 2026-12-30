@@ -12,6 +12,7 @@ import { openLocalFile } from './files'
 import { showUnderlay } from './underlay'
 import { CookieImport, ElementFeedback } from './browser-tools'
 import { compatible, maxPromptLength } from '../steer.cjs'
+import { otherAgent, switchSettings, sharedHistory, budget } from '../agent-switch.cjs'
 import { notice as limitNotice, afterReset } from '../chat-limit.cjs'
 import * as composer from '../composer.cjs'
 import { Verify } from './verify'
@@ -87,7 +88,7 @@ const elevatedNames = [
 const supportsPlan = (agent) => agent === 'codex' || agent === 'claude'
 // GTK's needs_confirmation; the catalog's own mark wins over the name.
 function needsConfirmation(c, turn) {
-  if (turn.plan || !turn.access || turn.access === c.allowedAccess) return false
+  if (turn.plan || !turn.access || (turn.access === c.allowedAccess && !crossAgent(c, turn))) return false
   const choice = c.catalog?.access?.choices.find((a) => a.id === turn.access)
   return choice
     ? choice.elevated
@@ -146,6 +147,43 @@ function settingsSummary(provider, c, options) {
 function conversation(id) {
   if (!chats.has(id)) chats.set(id, { messages: [], draft: '', tokens: 0, files: [], queue: [] })
   return chats.get(id)
+}
+const crossAgent = (c, turn) => !!turn.agent && turn.agent !== c.agent
+const reviewSwitch = (c, turn) => crossAgent(c, turn) && (!turn.switch || !c.sessionId)
+function beginSwitch(c, to, previous, start = c.messages.length) {
+  c.switching = { previous, to, start }
+  for (const m of c.messages.slice(0, start)) m.agent ??= previous.agent
+  Object.assign(c, {
+    agent: to, allowedAccess: undefined, sessionId: undefined, ready: false, loading: false,
+    catalog: undefined, commands: undefined, currentModel: undefined, context: undefined,
+    limit: undefined, loadingStarted: undefined, connectionError: '',
+  })
+}
+function finishSwitch(c, event) {
+  const { previous, start } = c.switching
+  c.switching = null
+  if (event.status === 'done') {
+    for (const m of c.messages.slice(0, start)) {
+      m.archived = true
+      delete m.checkpoint
+      delete m.fileSession
+    }
+    return
+  }
+  const turn = c.inFlight
+  if (c.draft || c.files.length) c.target ??= c.agent
+  Object.assign(c, previous, { ready: false, allowedAccess: undefined })
+  c.messages.splice(start)
+  restoreUsage(c, c.messages)
+  c.branchError = (event.error || 'Switch stopped.') + ' Check delivery before sending again.'
+  if (!c.draft && !c.files.length && !c.editing && !c.pasting) {
+    c.draft = turn.prompt
+    c.folds = undefined
+    c.files = turn.files || []
+    c.target = turn.agent
+    c.shared = turn.shared
+  } else c.queue.unshift({ ...turn, uncertain: true, warning: c.branchError })
+  c.paused = c.queue.length > 0
 }
 function tokens(count, detail = false) {
   if (count < 1000) return String(count)
@@ -268,9 +306,13 @@ export function viewEvent(event) {
     }
     if (event.recovery) {
       c.draft = event.recovery.draft
+      c.target = event.recovery.target
+      c.shared = event.recovery.shared
       c.files = event.recovery.draftFiles || []
       c.recovered = event.recovery.pending.map((prompt, i) => ({
         prompt,
+        agent: event.recovery.targets?.[i],
+        shared: event.recovery.contexts?.[i] ?? undefined,
         files: event.recovery.pendingFiles?.[i] || [],
       }))
     }
@@ -284,8 +326,14 @@ export function viewEvent(event) {
       c.sessionId = sessionId
       c.started = performance.now() - Math.max(0, Date.now() - started)
       c.partial = partial
-      c.inFlight = { prompt: prompt.body, files: prompt.files }
-      if (c.recovered?.[0]?.prompt === prompt.body) c.recovered.shift()
+      c.inFlight = { prompt: prompt.body, files: prompt.files || [], agent: event.name }
+      const saved = c.recovered?.[0]
+      if (saved?.prompt === prompt.body && (!saved.agent || saved.agent === event.name))
+        c.inFlight.shared = c.recovered.shift().shared
+      if (event.reattached.previous) {
+        beginSwitch(c, event.name, event.reattached.previous, rows.length - event.reattached.answers.length - 1)
+        Object.assign(c, settingsOf(prompt.switched || {}))
+      }
     }
     if (event.preferences) Object.assign(c, event.preferences)
     if (event.commands) c.commands = event.commands
@@ -295,10 +343,10 @@ export function viewEvent(event) {
       const { sessionId, rows, question } = event.branch
       c.sessionId = sessionId
       c.messages = rows
-      for (const row of rows) if (row.stats) account(c, row.stats)
+      restoreUsage(c, rows)
       if (c.elapsed != null) c.status = 'done'
       if (question) {
-        const turn = { ...question, ...event.preferences }
+        const turn = { ...question, ...event.preferences, agent: c.agent }
         // A fork has its own connection. Leave elevated questions for Send now.
         if (needsConfirmation(c, turn)) c.queue.push(turn)
         else startTurn(event.chat, c, turn)
@@ -359,6 +407,7 @@ export function viewEvent(event) {
       }
       c.activity = event.activity || ''
       // A stopped answer keeps what already arrived, and its queue waits for Send now.
+      if (c.status === 'blocked' && c.queue.length) c.paused = true
       if (c.status === 'idle') {
         if (c.partial) c.messages.push({ body: c.partial })
         c.partial = ''
@@ -385,7 +434,10 @@ export function viewEvent(event) {
     }
     // Never replay a turn after a crash. It may have reached the provider
     // even if its acknowledgement did not make it to the renderer.
-    if (event.status && event.status !== 'working') c.inFlight = undefined
+    if (event.status && event.status !== 'working') {
+      if (c.switching) finishSwitch(c, event)
+      c.inFlight = undefined
+    }
     if (
       !event.recovery &&
       (event.draft !== undefined || event.status || event.branch?.question || Object.keys(event).length === 1)
@@ -395,11 +447,16 @@ export function viewEvent(event) {
         c.inFlight,
         ...(c.recovered || []),
         ...c.queue.map((t) =>
-          t === c.editing?.entry ? { prompt: composer.expand(c), files: c.files } : t,
+          t === c.editing?.entry ? { ...t, prompt: composer.expand(c), files: c.files } : t,
         ),
       ].filter((t) => t?.prompt || t?.files?.length)
       // Keep the text fields readable by older versions. Store only profile image IDs.
       const value = { draft: composer.expand(original), pending: pending.map((t) => t.prompt) }
+      if (c.target || (c.switching && (value.draft || original.files?.length)))
+        value.target = c.target || c.agent
+      if (c.shared !== undefined) value.shared = c.shared
+      if (pending.some(t => t.agent)) value.targets = pending.map(t => t.agent || c.agent)
+      if (pending.some(t => t.shared !== undefined)) value.contexts = pending.map(t => t.shared ?? null)
       if (original.files?.length) value.draftFiles = original.files
       if (pending.some((t) => t.files?.length))
         value.pendingFiles = pending.map((t) => t.files || [])
@@ -431,6 +488,8 @@ function useView(id) {
   }, [id])
 }
 function accessNotice(c) {
+  if (c?.queue.length && c.status !== 'working' && reviewSwitch(c, c.queue[0]))
+    return 'The queued recipient differs from this chat. Review the switch before sending.'
   if (c?.queue.length && c.status !== 'working' && needsConfirmation(c, c.queue[0]))
     return 'The next message needs full access. Choose Send now to review it.'
 }
@@ -439,6 +498,7 @@ function queuePaused(c) {
   return (
     !!head &&
     (head.uncertain ||
+      reviewSwitch(c, head) ||
       !!c.paused ||
       !!c.editing ||
       !['working', 'done'].includes(c.status) ||
@@ -459,6 +519,7 @@ function sendNext(id, c) {
 }
 function canSteer(c, entry) {
   return (
+    !c.switching && !entry.switch && !crossAgent(c, entry) &&
     sideQuestion(entry.prompt, c.agent) === null &&
     c.status === 'working' &&
     !!c.steerKey &&
@@ -520,19 +581,33 @@ async function startOver(id, c) {
   if (chats.get(id) !== c) return
   c.cancelContinue?.()
   chats.delete(id)
-  const { agent, draft, folds, files, queue, paused, zoom } = c
+  const { agent, draft, folds, files, queue, paused, zoom, target, shared } = c
   // The new connection asks again for an elevated access. A catalog still
   // loading (null) belongs to the old conversation; the new one reads its own.
   const next = Object.assign(conversation(id), settingsOf(c), {
-    agent, draft, folds, files, queue, paused, zoom, catalog: c.catalog || undefined, commands: c.commands,
+    agent, draft, folds, files, queue, paused, zoom, target, shared,
+    catalog: c.catalog || undefined, commands: c.commands,
   })
   clearStatus?.(id)
   const [head] = queue
-  if (head && !paused && !head.uncertain && !needsConfirmation(next, head))
+  if (head && !paused && !head.uncertain && !crossAgent(next, head) && !needsConfirmation(next, head))
     sendTurn(id, next, queue.shift())
   else viewEvent({ chat: id })
 }
 async function sendTurn(id, c, turn, fromCli = false) {
+  if (crossAgent(c, turn)) {
+    if (reviewSwitch(c, turn) || turn.shared?.length > budget(turn.prompt) ||
+        c.messages.some(m => m.work?.some(ongoing))) {
+      c.paused = true
+      c.queue.unshift(turn)
+      c.branchError = turn.shared?.length > budget(turn.prompt)
+        ? 'Shorten the queued message to fit its shared context.'
+        : 'Review the switch and wait for background work to finish.'
+      viewEvent({ chat: id })
+      return
+    }
+    return startTurn(id, c, turn, fromCli)
+  }
   // The agent's own /clear would leave this transcript in place.
   if (isClear(turn))
     return startOver(id, c).catch((e) => {
@@ -571,22 +646,40 @@ async function sendTurn(id, c, turn, fromCli = false) {
   }
 }
 function startTurn(id, c, turn, fromCli = false) {
+  const resume = c.sessionId
+  let switched, switchContext
+  if (crossAgent(c, turn)) {
+    const { text, ...counts } = sharedHistory(c, turn.prompt, turn.shared)
+    switchContext = text
+    switched = { from: c.agent, ...counts, shared: !!text }
+    if (c.draft || c.files.length) c.target ??= c.agent
+    beginSwitch(c, turn.agent, {
+      agent: c.agent, sessionId: resume, catalog: c.catalog || undefined, commands: c.commands,
+      currentModel: c.currentModel, limit: c.limit, ...settingsOf(c),
+    })
+    Object.assign(c, settingsOf(turn))
+  }
   c.inFlight = turn
   const { model, effort, speed, access, plan, orchestrator } = turn
   c.activeSettings = { model, effort, speed, access, plan, orchestrator }
   c.steerKey = null
-  c.messages.push({ body: turn.prompt, own: true, files: turn.files, at: Date.now() })
+  c.messages.push({ body: turn.prompt, own: true, files: turn.files, at: Date.now(), switched })
   viewEvent({ chat: id, status: 'working' })
   return service({
     op: 'chat',
     id,
+    agent: turn.agent,
+    switched,
+    switchContext,
     ...c.activeSettings,
     prompt: turn.prompt,
     files: turn.files,
-    resume: c.sessionId,
+    resume,
   }).catch((e) => {
-    if (chats.get(id) === c) viewEvent({ chat: id, status: 'blocked', error: e.message })
+    if (chats.get(id) === c && c.inFlight === turn)
+      viewEvent({ chat: id, status: 'blocked', error: e.message })
     if (fromCli) throw e
+    if (switched) return
     if (chats.get(id) !== c) return
     if (!c.draft && !c.files.length && !c.editing && !c.pasting) {
       c.files = turn.files
@@ -689,7 +782,7 @@ function loadTranscript(id, c) {
       if (chats.get(id) !== c || c.sessionId !== sessionId) return
       if (!c.messages.length && Array.isArray(rows)) {
         c.messages = rows
-        for (const row of rows) if (row.stats) account(c, row.stats)
+        restoreUsage(c, rows)
         if (c.elapsed != null) c.status = 'done'
         const last = rows.at(-1)
         if (last?.outcome && last.outcomeSeconds != null) {
@@ -792,6 +885,7 @@ export async function controlChat(q, layout) {
     case 'send': {
       const { t } = await restoredTarget()
       const c = conversation(t.id)
+      if (c.switching && c.switching.to !== t.kind.agent) throw Error('Wait for the agent switch.')
       c.agent = t.kind.agent
       const text = typeof q.text === 'string' ? q.text : ''
       if (!text.trim()) throw Error('The message is empty.')
@@ -801,7 +895,7 @@ export async function controlChat(q, layout) {
         if (c.loading || c.branching || c.editing || c.steering)
           throw Error('The chat is ' + (c.loading ? 'loading' : 'busy') + ', not ready.')
         if (c.queue.length >= 32) throw Error('The message queue is full.')
-        const turn = { prompt: text, files: [], ...settingsOf(c) }
+        const turn = { prompt: text, files: [], agent: c.agent, ...settingsOf(c) }
         if (turn.plan && !supportsPlan(t.kind.agent))
           throw Error('Turn off Plan in the chat tab and review Access before sending.')
         if (needsConfirmation(c, turn))
@@ -1379,11 +1473,18 @@ export function Chat({ tab, pane, ui }) {
     e.clipboardData.setData('text/plain', composer.expand(c, start, end))
     if (e.type === 'cut') editText(composer.replace(c, start, end, ''))
   }
-  // Queued turns read the provider when they start.
-  c.agent = kind.agent
+  c.agent = c.switching?.to || kind.agent
   const size = c.zoom || 100
-  const provider = chatAgents[kind.agent] || kind.agent
-  const command = open && commandMenu(c.draft, c.commands || c.catalog?.commands, provider, kind.agent, c.catalog === null)
+  const provider = chatAgents[c.agent] || c.agent
+  const target = c.editing?.entry.agent || c.target || c.agent
+  const switching = target !== c.agent && !c.editing
+  const mapped = switching && switchSettings(c, target)
+  const promptLength = switching ? composer.expand(c).length : 0
+  const shared = React.useMemo(() => switching && sharedHistory(c, composer.expand(c), c.shared),
+    [switching, turns, promptLength, c.shared])
+  const segmentStart = React.useMemo(() => c.switching?.start ?? c.messages.findLastIndex(m => m.archived) + 1,
+    [c.messages, c.switching])
+  const command = !switching && open && commandMenu(c.draft, c.commands || c.catalog?.commands, provider, c.agent, c.catalog === null)
   const [caret, setCaret] = useState(null)
   const at = caret ?? c.draft.length
   const mention =
@@ -1448,6 +1549,15 @@ export function Chat({ tab, pane, ui }) {
     )
   }
   const focus = () => input.current?.focus()
+  function selectAgent(agent) {
+    c.target = agent === c.agent ? undefined : agent
+    c.shared = undefined
+    c.branchError = ''
+    fail('')
+    setOpen(false)
+    redraw()
+    focus()
+  }
   useLayoutEffect(() => {
     if (!ui.covered && ui.p?.content.active === id) focus()
   }, [ui.covered, ui.p?.content.active, id])
@@ -1539,11 +1649,20 @@ export function Chat({ tab, pane, ui }) {
       return
     if (canSteer(c, entry)) return steer(id, c, entry)
     if (c.status === 'working') {
-      if (c.steering && compatible(c.activeSettings, entry)) c.nextSteer = entry
+      if (c.steering && !crossAgent(c, entry) && compatible(c.activeSettings, entry)) c.nextSteer = entry
       c.paused = false
       return move(entry, 0)
     }
     if (c.steering) return
+    if (reviewSwitch(c, entry)) {
+      if (!empty || c.pasting) return fail('Save or clear your draft to review this switch.')
+      c.queue.splice(c.queue.indexOf(entry), 1)
+      c.files = entry.files
+      c.target = entry.agent
+      c.shared = entry.shared
+      draft(entry.prompt)
+      return focus()
+    }
     if (!confirmed && needsConfirmation(c, entry))
       return ui.confirm(
         'Allow full access?',
@@ -1553,6 +1672,7 @@ export function Chat({ tab, pane, ui }) {
       )
     c.queue.splice(c.queue.indexOf(entry), 1)
     c.paused = false
+    c.branchError = ''
     sendTurn(id, c, entry)
   }
   const empty = !c.draft.trim() && !c.files.length
@@ -1565,7 +1685,7 @@ export function Chat({ tab, pane, ui }) {
     fail('')
     connectChat(id, c)
   }
-  async function submit() {
+  async function submit(confirmed = false) {
     if (connecting) return
     if (c.assigning || c.pasting || c.continuing || empty || c.loading || (!busy && c.steering))
       return
@@ -1575,12 +1695,22 @@ export function Chat({ tab, pane, ui }) {
     const prompt = composer.expand(c)
     if (prompt.length > maxPromptLength)
       return fail('Message exceeds ' + maxPromptLength + ' characters.')
+    if (c.editing) {
+      if (c.editing.entry.switch && /^\/[\w.:-]+(?:\s|$)/.test(prompt))
+        return fail('Send commands separately from an agent switch.')
+      return finishEdit(true)
+    }
+    if (switching) {
+      if (!busy && !c.sessionId) return fail('Complete a turn before switching agents.')
+      if (tasks?.size || addressError || /^\/[\w.:-]+(?:\s|$)/.test(prompt))
+        return fail('Send a regular message to switch agents. Use commands and assignments separately.')
+      if (shared.text.length > budget(prompt)) return fail('Shorten the shared context or message.')
+    }
     const question = sideQuestion(prompt, kind.agent)
     if (question === '')
       return fail('Add a question after the command to open a side conversation.')
     if (question && !busy && !c.sessionId && kind.agent === 'claude')
       return fail('Send a message in this Claude chat before asking a side question.')
-    if (c.editing) return finishEdit(true)
     if (!busy && isClear({ prompt, files: c.files })) {
       draft('')
       return fresh()
@@ -1593,7 +1723,9 @@ export function Chat({ tab, pane, ui }) {
         const deliveries = Array.from(tasks, ([peer, body]) => {
           if (peer.terminal) return { peer, body }
           const dest = conversation(peer.id)
+          dest.agent ??= peer.agent
           if (
+            dest.agent !== peer.agent ||
             dest.loading ||
             dest.branching ||
             dest.editing ||
@@ -1603,7 +1735,7 @@ export function Chat({ tab, pane, ui }) {
             dest.status === 'blocked'
           )
             throw Error('@' + peer.name + ' is unavailable. No tasks sent.')
-          const turn = { prompt: body, files: [], ...settingsOf(dest) }
+          const turn = { prompt: body, files: [], agent: peer.agent, ...settingsOf(dest) }
           if (needsConfirmation(dest, turn))
             throw Error('@' + peer.name + ' is unavailable. No tasks sent.')
           return { peer, dest, turn }
@@ -1650,8 +1782,21 @@ export function Chat({ tab, pane, ui }) {
     if (busy && c.queue.length >= 32) return fail('The message queue is full.')
     // Access is confirmed only for a message this chat's agent receives, after mentions.
     // The confirmation can outlast this render; its busy state may be stale by then.
-    if (needsConfirmation(c, preferences())) return authorize(() => latestSubmit.current())
-    const turn = { prompt, preview: c.draft, folds: c.folds, files: c.files, ...preferences() }
+    const turn = { prompt, preview: c.draft, folds: c.folds, files: c.files, agent: target,
+      ...(switching ? { ...mapped, switch: true, shared: c.shared } : preferences()) }
+    if (needsConfirmation(c, turn)) {
+      if (!switching) return authorize(() => latestSubmit.current())
+      if (!busy && confirmed !== target) return ui.confirm(
+        'Allow full access for ' + chatAgents[target] + '?',
+        'This starts a new session with broader permissions. Allow them for this message only?',
+        () => {
+          if (chats.get(id) === c && c.target === target && composer.expand(c) === prompt)
+            latestSubmit.current(target)
+        },
+        'Allow once',
+      )
+    }
+    c.target = c.shared = undefined
     c.files = []
     c.recall = null
     draft('')
@@ -1673,7 +1818,7 @@ export function Chat({ tab, pane, ui }) {
     })
   }, [id, c, c.limit, limit])
   // Claude copies its saved session at any time. Codex forks between turns.
-  const canFork = c.sessionId && !forking && !c.loading && (!busy || kind.agent === 'claude')
+  const canFork = c.sessionId && !c.switching && !forking && !c.loading && (!busy || kind.agent === 'claude')
   function recoveryActions(m, index) {
     const retry = composer.retryMessage(c.messages, index)
     const disabled =
@@ -1912,7 +2057,7 @@ export function Chat({ tab, pane, ui }) {
   const handoff = (agent) => {
     const history = c.messages
       .filter((m) => !m.error)
-      .map((m) => (m.own ? '**You:** ' : '**' + provider + ':** ') + m.body)
+      .map((m) => (m.own ? '**You:** ' : '**' + (chatAgents[m.agent] || provider) + ':** ') + m.body)
       .join('\n\n')
       .slice(-49152)
     ui.resume({
@@ -1929,16 +2074,17 @@ export function Chat({ tab, pane, ui }) {
   const loadCatalog = () => {
     if (c.catalog !== undefined) return
     c.catalog = null
-    const request = { op: 'chatCatalog', provider: kind.agent, cwd: kind.cwd }
+    const request = { op: 'chatCatalog', provider: c.agent, cwd: kind.cwd }
     c.catalogRequest = service({ ...request, cached: true })
       .then((cached) => cached || service(request))
       .then((catalog) => {
+        if (request.provider !== c.agent) return
         c.catalog = catalog
         if (chats.get(id) === c) redraw()
       })
       .catch(() => {
         // Without settings the menu offers the rest; opening it again retries.
-        c.catalog = undefined
+        if (request.provider === c.agent) c.catalog = undefined
       })
   }
   const options = chatOptions(c)
@@ -2197,7 +2343,7 @@ export function Chat({ tab, pane, ui }) {
           {kind.cwd}
         </span>
         {/* Claude has no process between turns, yet stays ready for the next one. */}
-        {!busy && !forking && !c.loading &&
+        {!busy && !forking && !c.loading && !switching &&
           (connecting || !(ui.liveAgents.has(id) || (kind.agent === 'claude' && c.ready))) &&
           <button aria-label="Connect" disabled={connecting} onClick={connect}>{connecting ? 'Connecting…' : 'Connect'}</button>}
         <small role="status">
@@ -2249,7 +2395,8 @@ export function Chat({ tab, pane, ui }) {
             {complete && <>
               <ChangedFiles latest={latest} open={openProjectFile} insert={text => insertSnippet(id, text)}
                 review={() => ui.toggleReview(pane)} tab={id} rows={work} toast={ui.toast} />
-              <Verify id={id} sessionId={c.sessionId} turn={turn.question} index={turn.start} toast={ui.toast}
+              <Verify id={id} sessionId={turn.start < segmentStart ? undefined : c.sessionId}
+                turn={turn.question} index={turn.start - segmentStart} toast={ui.toast}
                 open={verifyQuestion === turn.question} setVerifyQuestion={setVerifyQuestion} />
             </>}
             <TurnTime work={work} started={running ? c.started : null} elapsed={turn.elapsed}
@@ -2265,6 +2412,14 @@ export function Chat({ tab, pane, ui }) {
         }}
         renderRow={(m, i) => (
           <div key={i} data-row={i} className={find && hit?.i === i ? 'match' : ''}>
+            {m.switched && <details className="switch-marker">
+              <summary>{chatAgents[m.switched.from]} → {chatAgents[m.agent || c.agent]}</summary>
+              {m.switched.edited ? m.switched.shared ? 'Custom context' : 'No history shared'
+                : m.switched.included + ' turns shared · ' + m.switched.omitted + ' omitted'}
+              {' · Earlier attachments and tool logs excluded'}
+            </details>}
+            {!m.own && !m.error && (segmentStart > 0 || c.switching) &&
+              <small className="reply-agent">{chatAgents[m.agent || c.agent]}</small>}
             <Message
               message={m}
               searching={hit?.i === i}
@@ -2280,6 +2435,7 @@ export function Chat({ tab, pane, ui }) {
                 m.own &&
                 !m.steered &&
                 m.checkpoint &&
+                !m.switched &&
                 canFork &&
                 !busy &&
                 !c.queue.length &&
@@ -2300,7 +2456,7 @@ export function Chat({ tab, pane, ui }) {
               />
             )}
             {m.receiptOnly ? <small>{m.outcome} · {durationLabel(m.outcomeSeconds)}</small>
-              : m.outcome && recoveryActions(m, i)}
+              : m.outcome && !m.archived && recoveryActions(m, i)}
           </div>
         )}
       >
@@ -2424,21 +2580,23 @@ export function Chat({ tab, pane, ui }) {
       {!!c.recovered?.length && (
         <div className="chat-queue">
           <small>Recovered messages · Check delivery and attachments before sending.</small>
-          {c.recovered.map(({ prompt, files }, i) => (
+          {c.recovered.map(({ prompt, files, agent, shared }, i) => (
             <div className="queued" key={i}>
               <button
                 title={prompt || (files.length === 1 ? '1 image' : files.length + ' images')}
-                disabled={!!c.editing || c.pasting}
+                disabled={!!c.editing || c.pasting || (!!agent && agent !== target && !empty)}
                 onClick={() => {
                   if (c.files.length + files.length > 4) return fail('Attach at most four images.')
                   c.recall = null
+                  if (agent) c.target = agent
+                  c.shared = shared
                   c.files = c.files.concat(files)
                   c.recovered.splice(i, 1)
                   prepareReview(id, prompt)
                   focus()
                 }}
               >
-                Add to draft · {prompt.slice(0, 48)}
+                Add to draft · {agent && chatAgents[agent] + ' · '}{prompt.slice(0, 48)}
                 {files.length > 0 &&
                   (prompt ? ' · ' : '') + files.length + (files.length === 1 ? ' image' : ' images')}
               </button>
@@ -2461,9 +2619,11 @@ export function Chat({ tab, pane, ui }) {
             const editing = c.editing?.entry === t
             const pending = c.steering === t,
               ready = canSteer(c, t)
-            const action = pending ? 'Steering' : ready ? 'Steer' : busy ? 'Send next' : 'Send now'
+            const action = pending ? 'Steering' : ready ? 'Steer' : busy ? 'Send next'
+              : reviewSwitch(c, t) ? 'Review switch' : 'Send now'
             return (
               <div className={'row queued' + (editing ? ' editing' : '')} key={i}>
+                {t.agent && <strong>{crossAgent(c, t) ? '→ ' : ''}{chatAgents[t.agent]}</strong>}
                 <span className="grow" title={t.prompt}>
                   {t.prompt || 'Pasted image · ' + t.files.length}
                 </span>
@@ -2511,6 +2671,7 @@ export function Chat({ tab, pane, ui }) {
                       : () => {
                           if (c.nextSteer === t) c.nextSteer = null
                           c.queue.splice(i, 1)
+                          if (!c.queue.length) c.paused = false
                           redraw()
                         }
                   }
@@ -2520,6 +2681,25 @@ export function Chat({ tab, pane, ui }) {
           })}
         </div>
       )}
+      {switching && <div className="switch-preview">
+        <div className="row">
+          <strong className="grow">{busy ? 'After this turn → ' : 'Switch to '}{chatAgents[target]}</strong>
+          <button onClick={() => selectAgent(c.agent)}>Cancel switch</button>
+        </div>
+        <small>New session · Default model, effort and speed · {mapped.plan ? 'Plan' :
+          mapped.access === 'workspace' ? 'Workspace writes' : mapped.access === 'default' ? 'Ask' : 'Full Access (confirm again)'}</small>
+        <details>
+          <summary>{shared.edited ? shared.text ? 'Custom context' : 'No history shared'
+            : shared.included + ' turns shared · ' + shared.omitted + ' omitted' +
+              (busy ? ' · Updates after this reply' : '')} · Review</summary>
+          <small>Review messages for sensitive text. Earlier images, tool logs and approvals stay here.
+            Editing freezes this text and excludes pending replies.</small>
+          <textarea aria-label="Shared context" value={shared.text}
+            onChange={e => { c.shared = e.target.value; redraw() }} />
+          <button onClick={() => { c.shared = ''; redraw() }}>Share no history</button>
+          <button onClick={() => { c.shared = undefined; redraw() }}>Use recent turns</button>
+        </details>
+      </div>}
       <div
         className="compose"
         onDragOver={(e) => {
@@ -2771,14 +2951,20 @@ export function Chat({ tab, pane, ui }) {
           }}
         />
         <div className="row chat-controls">
+          {otherAgent(c.agent) && (busy || c.sessionId || switching) &&
+            <button aria-label="Switch agent" title={'Switch agent · ' + chatAgents[otherAgent(c.agent)]}
+              disabled={!!c.editing || connecting || forking || c.loading || c.continuing}
+              onClick={() => selectAgent(switching ? c.agent : otherAgent(c.agent))}>
+              ⇄ {switching || c.editing ? chatLabels[target] : 'Switch'}
+            </button>}
           <button
             className="chat-settings"
             title="Chat settings"
             aria-label="Chat settings"
-            disabled={!!c.editing}
+            disabled={!!c.editing || switching}
             onClick={settings}
           >
-            {settingsSummary(provider, c, options)} ▾
+            {switching ? 'Default' : settingsSummary(provider, c, options)} ▾
           </button>
           {c.context && <ContextGauge chat={c} />}
           <div className="grow" />
@@ -2813,10 +2999,10 @@ export function Chat({ tab, pane, ui }) {
               }
               aria-label={c.editing ? 'Save queued message' : 'Send'}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={submit}
+              onClick={() => submit()}
               disabled={connecting || forking || c.loading || c.pasting || c.assigning || empty}
             >
-              {c.editing ? <Icon name="check" /> : tasks?.size ? 'Assign' : 'Send'}
+              {c.editing ? <Icon name="check" /> : switching ? busy ? 'Queue' : 'Switch & send' : tasks?.size ? 'Assign' : 'Send'}
             </button>
           )}
         </div>
