@@ -16,7 +16,10 @@ contextBridge.exposeInMainWorld('flowmux', {
     return webUtils.getPathForFile(file)
   },
   service(request) {
-    return ipcRenderer.invoke('desktop:service', request)
+    return ipcRenderer.invoke('desktop:service', request).catch((e) => {
+      // Electron puts the channel in front of the message that the user reads.
+      throw Error(e.message.replace(/^Error invoking remote method 'desktop:service': Error: /, ''))
+    })
   },
   start(fn) {
     receive = fn

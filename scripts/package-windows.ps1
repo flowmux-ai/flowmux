@@ -60,6 +60,7 @@ if ($update.ExitCode -ne 0) { throw "The update failed with exit code $($update.
 if (!(Test-Path $marker)) { throw 'The update did not replace the files' }
 for ($i = 0; $i -lt 60 -and !(Get-InstalledProcess); $i++) { Start-Sleep -Milliseconds 500 }
 if (!(Get-InstalledProcess)) { throw 'The update did not reopen Flowmux' }
+Write-Host 'Updated Flowmux after it quit and opened it again'
 Start-Sleep -Seconds 5
 Get-InstalledProcess | Stop-Process -Force
 Start-Sleep -Seconds 2
