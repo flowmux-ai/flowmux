@@ -952,6 +952,9 @@ module.exports = async ({
     // Drag over the path with real mouse events, then copy without the user's clipboard.
     const opened = path.join(root, 'hello.md')
     assert.equal(await js("document.querySelector('.file-path').value"), opened)
+    // Windows profile paths do not fit in the bar. Use that case everywhere.
+    await js("document.querySelector('.file-path').style.maxWidth = '120px'")
+    await wait("document.querySelector('.file-path').scrollLeft > 0")
     const bar = await js("document.querySelector('.file-path').getBoundingClientRect().toJSON()")
     const y = Math.round(bar.y + bar.height / 2)
     const mouse = (type, x) =>
@@ -959,17 +962,23 @@ module.exports = async ({
         modifiers: type === 'mouseUp' ? [] : ['leftButtonDown'] })
     mouse('mouseDown', bar.right - 2)
     mouse('mouseMove', bar.x + bar.width / 2)
-    // Past the pane's edge, over the side panel.
-    mouse('mouseMove', bar.x - 40)
+    // Stay outside the bar until the hidden start has scrolled in.
+    const selected = () => js('getSelection().toString()')
+    for (let i = 0; i < 200 && (await selected()) !== opened; i++) {
+      mouse('mouseMove', bar.x - 40 - (i % 2))
+      await delay(50)
+    }
     mouse('mouseUp', bar.x - 40)
-    await wait(`getSelection().toString() === ${JSON.stringify(opened)}`)
+    assert.equal(await selected(), opened)
     await js(`document.addEventListener('copy', (e) => {
       e.preventDefault()
       window.copiedPath = getSelection().toString()
     }, { once: true })`)
     win.webContents.copy()
     await wait(`window.copiedPath === ${JSON.stringify(opened)}`)
-    await js('getSelection().removeAllRanges(); delete window.copiedPath')
+    await js(`document.querySelector('.file-path').style.maxWidth = ''
+      getSelection().removeAllRanges()
+      delete window.copiedPath`)
     console.log('The editor bar showed the full path and a drag selected it for copying')
     assert.equal(await js(wrap + '.ariaPressed'), 'false')
     await click('Word wrap')
