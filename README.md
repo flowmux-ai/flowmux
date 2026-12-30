@@ -5,7 +5,7 @@
 
 **Agent Workflow Multiplexer Terminal** — *Go with the agents' flow.*
 
-[![Build](https://img.shields.io/github/actions/workflow/status/flowmux-ai/flowmux/release.yml?label=build)](https://github.com/flowmux-ai/flowmux/actions/workflows/release.yml)
+[![Build](https://img.shields.io/github/actions/workflow/status/flowmux-ai/flowmux/desktop.yml?branch=main&label=build)](https://github.com/flowmux-ai/flowmux/actions/workflows/desktop.yml)
 [![Test](https://img.shields.io/github/actions/workflow/status/flowmux-ai/flowmux/test.yml?branch=main&label=test)](https://github.com/flowmux-ai/flowmux/actions/workflows/test.yml)
 [![Latest release](https://img.shields.io/github/v/release/flowmux-ai/flowmux)](https://github.com/flowmux-ai/flowmux/releases/latest)
 
