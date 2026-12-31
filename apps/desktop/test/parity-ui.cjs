@@ -223,6 +223,71 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
     ctx.getImageData(42, 0, 38, 40).data.some(value => value > 0)`)
   await wait(painted)
   await capture('thorvg-svg')
+  // The preview is a view of an editor tab. Its file stays on screen as it changes.
+  const color = (value) => preview(`ctx.getImageData(20, 20, 1, 1).data.join() === '${value},255'`)
+  const drawing = (fill) =>
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">' +
+    `<rect width="20" height="20" fill="${fill}"/><text x="21" y="16" font-size="16">한</text></svg>`
+  const toggle = (label) => js(`(() => {
+    const b = document.querySelector('.md-actions button:not([aria-label])')
+    if (b.innerText !== ${JSON.stringify(label)}) throw Error('Found ' + b.innerText)
+    b.click()
+  })()`)
+  await js(`window.pictureEvents = 0
+    window.addEventListener('folder-changed', () => window.pictureEvents++)
+    document.querySelector('.image-view canvas').dataset.first = 'yes'`)
+  let started = Date.now()
+  fs.writeFileSync(svg, drawing('blue'))
+  await wait(color('0,0,255'))
+  console.log('An SVG saved in place was redrawn after', Date.now() - started, 'ms')
+  started = Date.now()
+  fs.writeFileSync(svg + '.tmp', drawing('lime'))
+  fs.renameSync(svg + '.tmp', svg)
+  await wait(color('0,255,0'))
+  console.log('An SVG replaced by another program was redrawn after', Date.now() - started, 'ms')
+  fs.writeFileSync(svg, 'invalid')
+  await wait("document.querySelector('.image-view .warning')?.innerText === " +
+    "'Could not render preview: This is not a valid SVG. Showing the last working version.'")
+  await wait(color('0,255,0'))
+  await capture('thorvg-broken')
+  fs.writeFileSync(svg, drawing('blue'))
+  await wait(color('0,0,255'))
+  await count('.image-view .warning', 0)
+  await count('.image-view canvas[data-first]', 1)
+  assert.ok(await js('window.pictureEvents') >= 4, 'Updates came from file events')
+
+  // Unsaved text shows in the preview and survives a change on disk.
+  await toggle('Edit')
+  await count('.image-view', 0)
+  const document_ = "document.querySelector('iframe.editor:not([hidden])').contentDocument"
+  await wait(document_ + ".querySelector('.view-lines')?.textContent.includes('blue')")
+  await wait(`new Set([...${document_}.querySelectorAll('.view-line span span')].map(t => t.className)).size > 1`)
+  await capture('thorvg-edit')
+  // Replaces the text the way a person would, by selecting all and typing.
+  const replace = async (text) => {
+    win.webContents.focus()
+    await js(`document.querySelector('iframe.editor:not([hidden])').focus()
+      ${document_}.querySelector('.inputarea, .native-edit-context').focus()`)
+    const mod = process.platform === 'darwin' ? 'meta' : 'control'
+    for (const type of ['keyDown', 'keyUp'])
+      win.webContents.sendInputEvent({ type, keyCode: 'A', modifiers: [mod] })
+    await delay(200)
+    await win.webContents.insertText(text)
+  }
+  await replace(drawing('red'))
+  await wait(document_ + ".querySelector('.view-lines').textContent.includes('red')")
+  await toggle('Image Preview')
+  await wait(painted)
+  assert.ok(fs.readFileSync(svg, 'utf8').includes('blue'), 'Preview did not save the file')
+  fs.writeFileSync(svg, drawing('lime'))
+  await delay(2500)
+  await wait(painted)
+  await toggle('Edit')
+  await wait(document_ + ".querySelector('.view-lines').textContent.includes('red')")
+  await toggle('Image Preview')
+  await wait(painted)
+  console.log('Image Preview followed the file and kept unsaved text')
+
   const width = await js("document.querySelector('.image-view canvas').width")
   win.setContentSize(740, 480)
   await wait(preview('c.width < ' + width))
@@ -264,6 +329,11 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
   await open(path.join(profile, 'broken.lottie'))
   await wait("document.body.innerText.includes('Damaged .lottie archive')")
   await count('.image-view canvas', 0)
+  // The archive has no text to edit, but a repaired file still replaces the error.
+  fs.writeFileSync(path.join(profile, 'broken.lottie'), zip('animations/a.json', animation))
+  await wait(preview("ctx.getImageData(40, 20, 1, 1).data.join() === '255,0,0,255'"))
+  await count('.warning, .load-error', 0)
+  await count('.md-actions', 0)
   for (const name of ['spin.lottie', 'spin.json']) {
     const file = path.join(profile, name)
     fs.writeFileSync(file, name.endsWith('.json') ? animation : zip('animations/a.json', animation))
@@ -273,12 +343,33 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
       await wait(preview(`ctx.getImageData(40, 20, 1, 1).data.join() === '${color}'`))
     console.log('ThorVG looped', name)
   }
+  const spin = path.join(profile, 'spin.json')
+  fs.writeFileSync(spin, animation.slice(0, -20))
+  await wait("document.querySelector('.image-view .warning')?.innerText.includes('Showing the last working version.')")
+  fs.writeFileSync(spin, animation.replaceAll('[1,0,0,1]', '[0,1,0,1]'))
+  await wait(preview("ctx.getImageData(40, 20, 1, 1).data.join() === '0,255,0,255'"))
+  await count('.image-view .warning', 0)
+  // Tabs in the background neither watch nor draw.
+  const events = await js('window.pictureEvents')
+  fs.writeFileSync(path.join(profile, 'spin.lottie'), zip('animations/a.json', animation))
+  await delay(500)
+  assert.equal(await js('window.pictureEvents'), events)
+  const png = path.join(profile, 'shot.png')
+  const { nativeImage } = require('electron')
+  const shot = (size) => nativeImage.createFromBitmap(Buffer.alloc(size * size * 4, 255), { width: size, height: size }).toPNG()
+  fs.writeFileSync(png, shot(8))
+  await open(png)
+  await wait("document.querySelector('.image-view img')?.naturalWidth === 8")
+  fs.writeFileSync(png, shot(16))
+  await wait("document.querySelector('.image-view img')?.naturalWidth === 16")
+  console.log('Lottie JSON and PNG tabs followed their files')
   await js(`[...document.querySelectorAll('[role=tab]')].find(t => t.innerText.includes('icon.svg')).click()`)
   await wait(painted)
   fs.writeFileSync(path.join(profile, 'plain.json'), '{"name":"plain"}')
   await open(path.join(profile, 'plain.json'))
   await wait("document.querySelector('.tab.is-active')?.innerText.includes('plain.json')")
   await wait("!document.querySelector('.image-view') && !!document.querySelector('iframe.editor')")
+  await count('.md-actions button:not([aria-label])', 0)
   const editorSize = `(() => {
     const d = document.querySelector('iframe.editor')?.contentDocument
     const lines = d?.querySelector('.view-lines')
@@ -308,6 +399,25 @@ module.exports = async ({ win, js, wait, count, post, state, capture }) => {
   await js("document.dispatchEvent(new KeyboardEvent('keydown', { key:'f', ctrlKey:true, shiftKey:true, bubbles:true }))")
   await wait(active + ".querySelector('#search-dialog')?.open")
   assert.ok(!await js("document.querySelector('iframe.editor[hidden]').contentDocument.querySelector('#search-dialog').open"))
+  // Two other editors unmounted spin.json. Its unsaved, broken text comes back
+  // with a way to repair it, since there is no earlier picture to show.
+  const visit = (name) => js(`[...document.querySelectorAll('[role=tab]')].find(t => t.innerText.includes('${name}')).click()`)
+  // It also catches up with a save made while it was in the background.
+  fs.writeFileSync(spin, animation.replaceAll('[1,0,0,1]', '[1,1,0,1]'))
+  await visit('spin.json')
+  await wait(preview("ctx.getImageData(40, 20, 1, 1).data.join() === '255,255,0,255'"))
+  await toggle('Edit')
+  await replace('{"layers": [')
+  await toggle('Image Preview')
+  await wait("document.querySelector('.image-view .warning')?.innerText.includes('Could not render preview')")
+  await visit('second.rs')
+  await wait(active + "?.querySelector('.view-lines')?.textContent.includes('second')")
+  await visit('third.ts')
+  await wait(active + "?.querySelector('.view-lines')?.textContent.includes('third')")
+  await visit('spin.json')
+  await wait(active + "?.querySelector('.view-lines')?.textContent.includes('layers')")
+  await wait("document.querySelector('iframe.editor:not([hidden])').offsetHeight > 0")
+  await count('.image-view', 0)
   console.log('Only the previous editor stayed mounted and workspace search opened in the visible editor')
 }
 // One deflated entry, as .lottie archives store their animation.

@@ -96,12 +96,11 @@ function zip(entries) {
   end.writeUInt32LE(offset, 16)
   return Buffer.concat([...locals, dir, end])
 }
-test('Image preview reads SVG and the animation JSON of a .lottie archive', async (t) => {
+test('Pictures load as data and a .lottie archive as its animation JSON', async (t) => {
   const cwd = await folder(t)
   const svg = path.join(cwd, 'icon.svg')
   await fs.writeFile(svg, '<svg xmlns="http://www.w3.org/2000/svg"/>')
   assert.match(await imageData(svg), /^data:image\/svg\+xml;base64,/)
-  const json = (data) => Buffer.from(data.split(',')[1], 'base64').toString()
   const anim = path.join(cwd, 'a.lottie')
   await fs.writeFile(
     anim,
@@ -112,7 +111,7 @@ test('Image preview reads SVG and the animation JSON of a .lottie archive', asyn
       ['animations/b.json', '{"v":"other"}'],
     ]),
   )
-  assert.equal(json(await imageData(anim)), '{"v":"5.7.0"}')
+  assert.equal(await imageData(anim), '{"v":"5.7.0"}')
   await fs.writeFile(
     anim,
     zip([
@@ -120,7 +119,7 @@ test('Image preview reads SVG and the animation JSON of a .lottie archive', asyn
       ['x.json', '{"v":1}'],
     ]),
   )
-  assert.equal(json(await imageData(anim)), '{"v":1}')
+  assert.equal(await imageData(anim), '{"v":1}')
   for (const deflate of [true, false]) {
     const inconsistent = zip([['animations/a.json', '{"v":1}', deflate]])
     const directory = inconsistent.readUInt32LE(inconsistent.length - 6)
@@ -132,12 +131,16 @@ test('Image preview reads SVG and the animation JSON of a .lottie archive', asyn
   await assert.rejects(imageData(anim), /16 MiB/)
   await fs.writeFile(anim, zip([['manifest.json', '{}']]))
   await assert.rejects(imageData(anim), /No Lottie JSON/)
-  const plain = path.join(cwd, 'package.json')
-  await fs.writeFile(plain, '{"name":"x","version":"1.0.0"}')
-  await assert.rejects(imageData(plain), /Not a Lottie/)
-  const lottie = path.join(cwd, 'spinner.json')
-  await fs.writeFile(lottie, '{"v":"5.7.0","fr":30,"ip":0,"op":30,"w":10,"h":10,"layers":[]}')
-  assert.match(json(await imageData(lottie)), /"layers":\[\]/)
+})
+test('Image Preview draws SVG and Lottie documents and leaves other JSON to the editor', () => {
+  const { vectorType } = require('../vector.cjs')
+  const lottie = '{"v":"5.7.0","fr":30,"ip":0,"op":30,"w":10,"h":10,"layers":[]}'
+  assert.equal(vectorType('icon.SVG', '<svg/>'), 'svg')
+  assert.equal(vectorType('icon.svg', ' '.repeat(4 * 1024 * 1024 + 1)), undefined)
+  assert.equal(vectorType('spinner.json', lottie), 'lottie')
+  for (const text of ['{"name":"x","version":"1.0.0"}', '{"layers":[]}', lottie.slice(0, -1), lottie.replace('30', '0'), 'null'])
+    assert.equal(vectorType('package.json', text), undefined)
+  assert.equal(vectorType('notes.md', lottie), undefined)
 })
 test('Review includes untracked UTF-8 changes without staging files, ignored paths or binary data', async (t) => {
   const cwd = await folder(t)
@@ -506,7 +509,8 @@ test('File opens preserve UTF-16 and image viewers, and flag files the editor ca
   const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'fm-open-'))
   t.after(() => fs.rm(root, { recursive: true, force: true }))
   for (const [name, bytes, kind] of [
-    ['x.txt', [255, 254, 65, 0], 'text'], ['x.png', [0], 'image'], ['x.bin', [0, 1], 'binary'],
+    ['x.txt', [255, 254, 65, 0], 'text'], ['x.png', [0], 'image'],
+    ['x.svg', [...Buffer.from('<svg/>')], 'text'], ['bad.svg', [0, 1], 'binary'], ['x.lottie', [0, 1], 'image'], ['x.bin', [0, 1], 'binary'],
     ['latin1.csv', [99, 97, 102, 233, 10], 'binary'],
     ['cp949.csv', [0xc7, 0xd1, 0xb1, 0xdb, 10], 'binary'],
     // The sample can end inside a character.

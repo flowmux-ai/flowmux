@@ -19,6 +19,7 @@ import { Verify } from './verify'
 import { ChangedFiles, ChatWork, diffClass, WorkDetail } from './chat-work'
 import { Transcript, Outline } from './chat-navigation'
 import { turnsOf } from '../chat-navigation.cjs'
+import { vectorType } from '../vector.cjs'
 import { appendReceipt, matchesReceipt } from '../receipts.cjs'
 import {
   account,
@@ -3606,15 +3607,15 @@ export function Editor({ tab, ui, hidden }) {
     current = useRef(ui)
   current.current = ui
   const [preview, showPreview] = useState(null)
+  const [vector, setVector] = useState()
   const [wordWrap, setWordWrap] = useState(() => docs.get(id)?.wordWrap ?? false)
   const [image, setImage] = useState()
   const [name, setName] = useState('')
   const [error, fail] = useState('')
   const [stopped, stop] = useState(false)
-  // Other JSON files fall back to the editor, as in GTK.
-  const [plain, setPlain] = useState(false)
   const file = tab.kind.session?.active_file || ''
-  const picture = /\.(png|jpe?g|gif|webp|bmp|svg|lottie|json)$/i.test(file) && !plain
+  // Pictures that the text editor cannot open. A .lottie file is an archive.
+  const picture = /\.(png|jpe?g|gif|webp|bmp|lottie)$/i.test(file)
   const mount = useRef()
   // Reloading the frame mounts the editor again and starts a new worker.
   const reload = () => {
@@ -3626,12 +3627,42 @@ export function Editor({ tab, ui, hidden }) {
     fail('')
     reload()
   }
+  // Follow the file while its picture is on screen. Text keeps the slower poll below.
+  const live = !hidden && !ui.suspended && (picture || !!(preview && vector))
   useEffect(() => {
-    if (!picture || hidden) return
-    service({ op: 'image', id })
-      .then(setImage)
-      .catch((e) => (/\.json$/i.test(file) ? setPlain(true) : fail(e.message)))
-  }, [id, picture, hidden])
+    if (!live) return
+    const watch = crypto.randomUUID()
+    let closed, loading, again
+    async function load() {
+      if (loading) return (again = true)
+      loading = true
+      do {
+        again = false
+        try {
+          const data = await service({ op: 'image', id })
+          if (closed) return
+          setImage(data)
+          fail('')
+        } catch (e) {
+          if (closed) return
+          fail(e.message)
+        }
+      } while (again)
+      loading = false
+    }
+    // The editor reloads the file, unless it has unsaved changes to keep.
+    const update = picture ? load : () => mount.current?.refresh()
+    const changed = (e) => e.detail === watch && update()
+    window.addEventListener('folder-changed', changed)
+    service({ op: 'watchFile', id, watch })
+      .catch(() => {}) // Without a watcher this still shows the current file.
+      .then(() => !closed && update())
+    return () => {
+      closed = true
+      window.removeEventListener('folder-changed', changed)
+      service({ op: 'unwatchFolder', watch }).catch(() => {})
+    }
+  }, [id, live, picture, file])
   useLayoutEffect(() => () => mount.current?.dispose(), [id])
   useLayoutEffect(() => {
     if (hidden) {
@@ -3679,14 +3710,17 @@ export function Editor({ tab, ui, hidden }) {
     const files = new Map()
     let active
     function remember(doc) {
-      // Retain text only for Markdown previews. Keep everything else
+      // A half-written animation is still one.
+      const vector = vectorType(doc.name, doc.content) || files.get(doc.id)?.vector
+      // Retain text only for previews. Keep everything else
       // in Monaco and the native document service.
       files.set(doc.id, {
         id: doc.id,
         name: doc.name,
         version: doc.version,
         externalChange: doc.externalChange,
-        content: markdownFile.test(doc.name) ? doc.content : undefined,
+        vector,
+        content: vector || markdownFile.test(doc.name) ? doc.content : undefined,
       })
     }
     const pending = new Map()
@@ -3709,7 +3743,10 @@ export function Editor({ tab, ui, hidden }) {
       active = key
       const doc = files.get(key)
       setName(doc?.name || '')
-      showPreview(view.previewId === key ? doc : null)
+      setVector(doc?.vector)
+      // A document reopened with broken text may no longer count as a picture.
+      const drawable = doc?.vector || markdownFile.test(doc?.name)
+      showPreview(drawable && view.previewId === key ? doc : null)
     }
     child.webkit = {
       messageHandlers: {
@@ -3758,7 +3795,9 @@ export function Editor({ tab, ui, hidden }) {
             files.get(view.previewId).fragment = readerFiles.get(file)
             if (readerFiles.get(file)) view.reading = undefined
             readerFiles.delete(file)
-          }
+          } else if (!previous?.initialized && !revealLines.has(file) && files.get(m.activeDocumentId)?.vector)
+            // A picture opens as one. Later the tab keeps the view chosen by the user.
+            view.previewId = m.activeDocumentId
           select(m.activeDocumentId)
         }
         if (m.document) {
@@ -3869,11 +3908,12 @@ export function Editor({ tab, ui, hidden }) {
       )}
       {picture ? (
         <div className="image-view">
-          {image?.startsWith('data:application/json') || image?.startsWith('data:image/svg+xml') ? (
-            <VectorPreview data={image} title={tab.title} fail={fail} />
-          ) : (
-            image && <img src={image} alt={tab.title} />
-          )}
+          {image &&
+            (/\.lottie$/i.test(file) ? (
+              <VectorPreview source={image} lottie title={tab.title} />
+            ) : (
+              <img src={image} alt={tab.title} />
+            ))}
         </div>
       ) : (
         <>
@@ -3894,13 +3934,13 @@ export function Editor({ tab, ui, hidden }) {
                 label="Refresh document"
                 run={stopped ? null : () => mount.current.refresh()}
               />
-              {markdown && (
+              {(markdown || vector) && (
                 <button
                   type="button"
                   className={preview ? 'highlight' : ''}
                   onClick={() => mount.current.togglePreview()}
                 >
-                  {preview ? 'Edit' : 'Markdown Preview'}
+                  {preview ? 'Edit' : markdown ? 'Markdown Preview' : 'Image Preview'}
                 </button>
               )}
             </div>
@@ -3923,9 +3963,15 @@ export function Editor({ tab, ui, hidden }) {
               onError={fail}
             />
           )}
+          {/* Unmounted while hidden, which also stops an animation. */}
+          {vector && preview && !hidden && (
+            <div className="image-view">
+              <VectorPreview source={preview.content} lottie={vector === 'lottie'} title={tab.title} />
+            </div>
+          )}
           <iframe
             hidden={hidden}
-            style={{ display: markdown && preview ? 'none' : undefined }}
+            style={{ display: preview ? 'none' : undefined }}
             ref={frame}
             className="editor"
             src={editorURL.href + '?surface=' + id}
@@ -3958,9 +4004,11 @@ function FilePath({ file }) {
     />
   )
 }
-function VectorPreview({ data, title, fail }) {
-  const box = useRef()
-  useEffect(() => {
+function VectorPreview({ source, lottie, title }) {
+  const box = useRef(),
+    renderer = useRef()
+  const [error, fail] = useState('')
+  function start() {
     const host = box.current
     const canvas = host.ownerDocument.createElement('canvas')
     host.appendChild(canvas)
@@ -3971,19 +4019,42 @@ function VectorPreview({ data, title, fail }) {
       if (width && height) worker.postMessage({ width, height })
     })
     const dispose = () => {
+      renderer.current = null
       observer.disconnect()
       worker.terminate()
       canvas.remove()
     }
-    worker.onmessage = worker.onerror = (event) => {
+    worker.onerror = (event) => {
       dispose()
-      fail('Could not render preview: ' + (event.message || event.data))
+      fail('Could not render preview: ' + event.message)
     }
-    worker.postMessage({ target, data }, [target])
+    const view = { worker, dispose, version: 0 }
+    worker.onmessage = ({ data }) => {
+      // The answer to an older version must not end a renderer that has a newer one.
+      if (data.version < view.version) return
+      if (data.error && !data.kept) dispose()
+      fail(
+        data.error &&
+          'Could not render preview: ' + data.error + (data.kept ? '. Showing the last working version.' : ''),
+      )
+    }
+    worker.postMessage({ target }, [target])
     observer.observe(host, { box: 'device-pixel-content-box' })
-    return dispose
-  }, [data])
-  return <div className="vector-preview" ref={box} role="img" aria-label={title} />
+    return view
+  }
+  // Keep the worker and canvas between versions, so an edit replaces the
+  // picture in place instead of starting ThorVG and loading its font again.
+  useEffect(() => {
+    const view = (renderer.current ??= start())
+    view.worker.postMessage({ source, lottie, version: ++view.version })
+  }, [source, lottie])
+  useEffect(() => () => renderer.current?.dispose(), [])
+  return (
+    <>
+      {error && <div className="warning">{error}</div>}
+      <div className="vector-preview" ref={box} role="img" aria-label={title} />
+    </>
+  )
 }
 // GTK's editor_appearance: the terminal theme's colors.
 function appearance(child, opt, id) {

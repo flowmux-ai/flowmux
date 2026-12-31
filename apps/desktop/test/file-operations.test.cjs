@@ -272,3 +272,48 @@ test('Files follows folders on screen, survives their replacement and stops when
   await until('root')
   assert.ok(!events.includes('child'))
 })
+test('An open picture follows saves in place and by replacement, but not its neighbors', async (t) => {
+  const { root, dir } = await fixture(t)
+  const { watchFile, watchFolder, unwatchFolder } = require('../file-operations.cjs')
+  const file = path.join(dir, '그림.svg')
+  await fs.writeFile(file, 'one')
+  let events = 0
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const until = async (step) => {
+    for (let n = 0; n < 200 && !events; n++) await pause(20)
+    assert.ok(events, 'No change reported after ' + step)
+    // FSEvents can deliver one save in several batches.
+    await pause(400)
+    events = 0
+  }
+  t.after(() => ['picture', 'root'].forEach(unwatchFolder))
+  await assert.rejects(watchFile(path.join(dir, 'missing.svg'), 'picture', () => {}), /ENOENT/)
+  await watchFile(file, 'picture', () => events++)
+  await watchFolder(root, { path: root, watch: 'root' }, () => {})
+  await pause(500)
+  events = 0
+  await fs.writeFile(file, 'two')
+  await until('an in-place save')
+  await fs.writeFile(file + '.tmp', 'three')
+  await fs.rename(file + '.tmp', file)
+  await until('a replacing save')
+  // The replaced file has a new inode. Watching the file itself would stop here.
+  await fs.writeFile(file, 'four')
+  await until('a save after the replacement')
+  // One burst is one update.
+  for (let n = 0; n < 40; n++) await fs.writeFile(file, 'burst ' + n)
+  await pause(300)
+  assert.ok(events >= 1 && events <= 5, events + ' updates for one burst')
+  await until('a burst')
+  await fs.writeFile(path.join(dir, 'other.svg'), 'other')
+  await pause(500)
+  assert.equal(events, 0, 'A neighbor changed')
+  await fs.rm(dir, { recursive: true })
+  await fs.mkdir(dir)
+  await fs.writeFile(file, 'five')
+  await until('its folder was replaced')
+  unwatchFolder('picture')
+  await fs.writeFile(file, 'six')
+  await pause(500)
+  assert.equal(events, 0, 'Closed preview still notified')
+})

@@ -55,18 +55,6 @@ async function dotLottie(zip) {
   if (json.length !== size) throw Error('Damaged .lottie archive')
   return json
 }
-// GTK's image viewer test for a Lottie animation saved as .json.
-function isLottie(value) {
-  const positive = (key) => typeof value?.[key] === 'number' && value[key] > 0
-  return (
-    typeof value?.v === 'string' &&
-    Array.isArray(value.layers) &&
-    ['w', 'h', 'fr'].every(positive) &&
-    typeof value.ip === 'number' &&
-    typeof value.op === 'number' &&
-    value.op > value.ip
-  )
-}
 // Check the open file before allocating and cap the read even if it grows.
 async function previewBytes(name, maximum, message) {
   const f = await fs.open(name, 'r')
@@ -86,18 +74,9 @@ async function previewBytes(name, maximum, message) {
 }
 async function imageData(name) {
   const ext = path.extname(name).toLowerCase()
-  if (ext === '.json') {
-    const bytes = await previewBytes(name, lottieLimit, 'Not a Lottie animation')
-    let value
-    try {
-      value = JSON.parse(bytes.toString('utf8'))
-    } catch {}
-    if (!isLottie(value)) throw Error('Not a Lottie animation')
-    return 'data:application/json;base64,' + bytes.toString('base64')
-  }
   if (ext === '.lottie') {
     const zip = await previewBytes(name, lottieLimit, 'Open a .lottie archive up to 16 MiB.')
-    return 'data:application/json;base64,' + (await dotLottie(zip)).toString('base64')
+    return (await dotLottie(zip)).toString()
   }
   const type = imageTypes[ext]
   if (!type) throw Error('Not an image')
@@ -326,7 +305,8 @@ async function project(cwd, q, spaces) {
     case 'fileKind': {
       const file = await checked(q.path)
       const ext = path.extname(file).toLowerCase()
-      if (imageTypes[ext] || ext === '.lottie') return 'image'
+      // SVG opens in the editor, so check its text like any other source.
+      if ((imageTypes[ext] && ext !== '.svg') || ext === '.lottie') return 'image'
       const info = await fs.stat(file)
       if (!info.isFile()) throw Error('Expected a regular file')
       // The editor opens only UTF-8 text up to 16 MiB, so check as GTK does.

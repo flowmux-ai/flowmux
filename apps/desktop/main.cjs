@@ -75,6 +75,7 @@ const {
   contains: containsPath,
   pruneFileJobs,
   watchFolder,
+  watchFile,
   unwatchFolder,
 } = require('./file-operations.cjs')
 const { profileHost } = require('./daemon.cjs')
@@ -2127,6 +2128,8 @@ app.whenReady().then(async () => {
     }
     if (q.op === 'image' && tab.kind.type === 'editor')
       return imageData(tab.kind.session.active_file)
+    if (q.op === 'watchFile' && tab.kind.type === 'editor')
+      return watchFile(tab.kind.session.active_file, q.watch, () => post({ folderChanged: q.watch }))
     if (q.op === 'watchFolder')
       return watchFolder(paths.get(q.id), q, () => post({ folderChanged: q.watch }))
     if (q.op === 'history' || q.op === 'review') {

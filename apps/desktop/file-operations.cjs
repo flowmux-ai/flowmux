@@ -168,15 +168,17 @@ function fileControl(q) {
   return job.completed
 }
 
-// Folders on screen in Files, each watched until it is collapsed or hidden.
+// Folders on screen in Files, each watched until it is collapsed or hidden,
+// and files on screen in Image Preview, each watched through its folder.
 const watched = new Map()
 function openWatch(entry) {
   entry.watcher?.close()
   entry.watcher = null
   try {
-    // Contents changing ('change') does not alter a listing.
     entry.watcher = watch(entry.dir, { persistent: false }, (event, name) => {
-      if (event !== 'rename') return
+      // Contents changing ('change') does not alter a listing. A file changes
+      // both ways, because many programs save by replacing it.
+      if (entry.file ? name && name !== entry.file : event !== 'rename') return
       // A replaced folder needs a new watcher: some systems follow the old one.
       if (name) entry.replaced.add(path.join(entry.dir, name))
       // Wait once per burst, so a folder that keeps changing still refreshes.
@@ -198,21 +200,32 @@ function openWatch(entry) {
     // Without a watcher, Refresh still works.
   }
 }
-async function watchFolder(cwd, q, changed) {
-  if (typeof q.watch !== 'string' || watched.has(q.watch)) throw Error('Invalid folder watch')
+async function addWatch(key, changed, locate) {
+  if (typeof key !== 'string' || watched.has(key)) throw Error('Invalid watch')
   const entry = { changed, replaced: new Set() }
-  watched.set(q.watch, entry)
+  watched.set(key, entry)
   try {
-    const root = await fs.realpath(cwd)
-    entry.dir = await fs.realpath(q.path)
-    if (!contains(root, entry.dir)) throw Error('Outside workspace')
+    Object.assign(entry, await locate())
   } catch (e) {
-    unwatchFolder(q.watch)
+    unwatchFolder(key)
     throw e
   }
-  // The folder can close before its path resolves.
-  if (watched.get(q.watch) === entry) openWatch(entry)
+  // The view can close before its path resolves.
+  if (watched.get(key) === entry) openWatch(entry)
 }
+const watchFolder = (cwd, q, changed) =>
+  addWatch(q.watch, changed, async () => {
+    const root = await fs.realpath(cwd)
+    const dir = await fs.realpath(q.path)
+    if (!contains(root, dir)) throw Error('Outside workspace')
+    return { dir }
+  })
+// The caller names a file that is already open, which can be outside the workspace.
+const watchFile = (name, key, changed) =>
+  addWatch(key, changed, async () => {
+    const real = await fs.realpath(name)
+    return { dir: path.dirname(real), file: path.basename(real) }
+  })
 function unwatchFolder(key) {
   const entry = watched.get(key)
   watched.delete(key)
@@ -309,5 +322,6 @@ module.exports = {
   pruneFileJobs,
   linkUnsupported,
   watchFolder,
+  watchFile,
   unwatchFolder,
 }
