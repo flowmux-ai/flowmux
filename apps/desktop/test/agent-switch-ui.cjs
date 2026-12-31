@@ -84,6 +84,8 @@ module.exports = async ({ js, wait, click, count, capture, state, connection }) 
     console.log('Elevated access required confirmation and stopping a switch paused its queue')
     return
   }
+  // The page can load before the host sends the first layout.
+  await count('.focused[data-pane]', 1)
   await js("window.flowmux.send({op:'surface',kind:'chat',value:'claude',pane:document.querySelector('.focused[data-pane]').dataset.pane})")
   await count('.conversation', 1)
   fs.writeFileSync(path.join(root, 'surface'), tab().id)
