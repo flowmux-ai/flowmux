@@ -33,7 +33,7 @@ directory when `XDG_STATE_HOME` is unset, including an `XDG_DATA_HOME` override.
 `usage_bar_enabled`, `usage_bar_pins`, `cursor_blink`,
 `cursor_blink_interval_ms`, `font_family`, `font_size`,
 `editor_minimap_enabled`, `agent_notification_target`, `theme`, `theme_overrides`,
-`keybindings`, `chat_auto_allow`, `chat_auto_allow_agents`, `chat_text_percent`,
+`keybindings`, `chat_auto_allow`, `chat_auto_allow_agents`, `agy_cli_auto_allow`, `chat_text_percent`,
 and `chat_line_height_percent`.
 `focus_border_auto` follows theme brightness: light themes use an opaque blue
 focus indicator; dark themes use the default pale yellow at 30% opacity.
@@ -101,6 +101,33 @@ whose answer did not reach the agent. A Codex request for more sandbox access,
 which lasts for the rest of its turn, also waits for the user. **Reset to defaults** turns the option off.
 Every Flowmux window follows this option as another window saves it, so turning
 it off in one window stops chat tabs in all of them from allowing requests.
+
+**Options → General → Experimental → Auto-allow tool requests in Antigravity CLI (agy)**
+(`agy_cli_auto_allow`) is off by default and independent of chat permissions.
+Turning it on covers all local Flowmux terminals running `agy`, including
+background tabs and requests already waiting. **Reset to defaults** turns it off.
+Only enable it where your organization permits automated approval. Commands
+and MCP tools can run and files can be read, changed or deleted without your review.
+
+Flowmux sends the single key `1` when a recognized menu has the one-time
+approval selected. It never adds Enter. To protect the draft that `agy`
+restores, Flowmux ignores a second `1` or Enter in that tab for up to 300 ms
+after automatic approval. Typing other text ends this pause early.
+It works with a two-choice menu even when persistent approval is unavailable.
+It leaves CLI flags, saved permissions and policy
+unchanged. A blocked action with no approval choice stays blocked.
+
+Recognition follows the English menus in `agy` 1.5.31 for commands, file
+access, creation, edits, tool permissions and MCP calls. In a narrow split
+the shortcut hint can be clipped and choices can wrap. The heading, question,
+one-time choice and matching denial must still be visible in full. Unknown
+prompts, standalone URL access, administrator elevation, sandbox exceptions,
+questions and workspace trust require manual input.
+
+Flowmux checks the live terminal on output, at most once every 300 ms. It
+recognizes a repeated action when the tool count changes or the input prompt
+returns between requests. If `agy` leaves the same menu on screen with no
+visible change, answer it manually. Flowmux does not retry on a timer.
 
 `process_isolation` defaults to `auto`: each terminal tab uses its own systemd
 scope on Linux when the user service manager is available. `off` disables it;

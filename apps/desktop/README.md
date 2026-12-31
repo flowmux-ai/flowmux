@@ -322,6 +322,10 @@ General → Experimental is off by default. Imported GTK preferences retain the 
 
 Use `FLOWMUX_TEST_FEATURES=1` with `FLOWMUX_TEST_AUTO_ALLOW=1` for the isolated Electron fixture that changes the setting during a pending Claude question. Omit the second variable to exercise manual approval. Run `node --test test/prompts.test.cjs test/codex.test.cjs` for the permission queue, persistence and simulated Codex conversation.
 
+### Experimental Antigravity CLI permissions
+
+The separate [Antigravity CLI option](../../docs/configuration.md#optionsjson) sends a one-time approval to recognized menus in local terminals. Use it only where automated approval is permitted. Run `node --test test/agy-permission.test.cjs` to check menu recognition. On Linux, `FLOWMUX_TEST_OPTIONS=1 npm run test:ui` checks the bytes received by a local PTY fixture before and after changing the setting, opening a new tab, restarting and resetting.
+
 The UI test uses synthetic drag and keyboard events, checks real shell output in a detached window and searches for it after reattaching. It injects fixed OSC sequences for agent and notification cases. It never launches an agent. For a layout comparison set `FLOWMUX_CAPTURE=1` and `FLOWMUX_DESKTOP_CWD` to equivalent folders with the same basename on each platform, then run `npm run test:ui`. Compare the two resulting files with `node test/compare-layout.cjs first/bounds.json second/bounds.json`. The test checks positions and sizes rounded to CSS pixels. It does not compare rendered pixels with GTK.
 
 On macOS and Linux, run `python3 test/memory.py --scale` here after building the UI

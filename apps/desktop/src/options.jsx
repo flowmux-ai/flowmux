@@ -1003,6 +1003,13 @@ export function Options({ options: draft, close, release }) {
               and requests for more sandbox access still wait for you. Use at your own risk.
             </p>
             {draft.chat_auto_allow === true && <AutoAllowAgents draft={draft} field={field} />}
+            {flag('Auto-allow tool requests in Antigravity CLI (agy)', 'agy_cli_auto_allow', false)}
+            <p className="auto-warning">
+              <strong>Warning</strong> — Flowmux presses 1 for recognized one-time approvals in
+              all local agy terminals, including pending requests. Commands and MCP tools can run
+              and files can be read, changed or deleted without review. Use only where your
+              organization permits automatic approval.
+            </p>
           </>
         )}
         {section === 'Theme' && (

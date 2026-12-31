@@ -94,7 +94,7 @@ GUI, 채팅 호스트, 두 채팅과 셸의 cgroup을 비교한다. 첫 채팅�
 | 32–33, 38–40 | 편집기·파일·Git·리뷰 | FEATURES, FILES, NAVIGATION, GITHUB에서 저장 충돌·복구, 취소, Ctrl+Alt+F로 연 파일 패널의 드래그·방향키 폭 조절과 다시 열 때 폭 복원, 파일 끌어놓기, 작업 트리, 리뷰 댓글과 오프라인 상태 | OS 휴지통, 대규모 저장소, 인증된 GitHub 상태 전환 |
 | 41–44 | 설정·테마·글꼴·단축키 | 위의 설정 및 입력 검사 | 물리 입력 장치와 OS별 글꼴 대체 |
 | 45–46 | 알림·클립보드·IME | PARITY, notification-bus.py, COMPOSITION에서 강조 위치, 격리한 Linux 알림 클릭과 Chromium 조합 이벤트 | OS 배너 권한, 실제 클립보드, 한영 전환과 후보 선택 |
-| 47–48 | 스킬·자동 승인 | FEATURES, AUTO_ALLOW, ACP에서 임시 설치와 대역 제공자 승인 경계 | 사용자별 신뢰와 실서비스 승인. AUTO_ALLOW는 별도 실행한다. |
+| 47–48 | 스킬·자동 승인 | FEATURES, AUTO_ALLOW, ACP에서 임시 설치와 대역 제공자 승인 경계를 확인한다. Linux OPTIONS에서 기존 탭, 새 탭, 재시작 후 [agy 대역](test/agy.cjs)이 요청당 `1`만 한 번 받고 초기화 후에는 입력을 받지 않는지 검사한다. 초안 복귀 직후 겹친 `1`과 Enter는 차단되고 300ms 뒤에는 정상 전달돼야 한다. | AUTO_ALLOW는 별도 실행한다. 실제 agy에서는 격리한 폴더에서 일회성 승인만 있는 메뉴와 영구 허용도 있는 메뉴로 파일 작업 결과를 확인한다. 좁은 분할창에서 동일 명령과 MCP 호출을 연속 요청해 실행 횟수를 비교한다. 한글 조합 중에 승인 후 초안과 커서 위치가 유지되는지, 일반 질문과 정책으로 차단된 작업에 입력이 없는지 확인한다. |
 | 49–50 | 설치·업데이트·GTK 이관 | UPDATES, import-gtk.cjs, import-large.cjs와 패키지 검사에서 오류 처리, 임시 복사본과 첨부 복원. USER_COPY는 대역 설치기로 알림의 다운로드 진행률과 재시작 안내를, user-copy.test.cjs는 시험용 deb로 서명 확인과 종료 시 교체를, deb-update.test.cjs는 관리자 도우미가 서명된 패키지만 받는지를 확인한다. 패키지 CI는 deb-update.sh로 이전 deb를 pkexec를 거쳐 올리고, mac-update.cjs로 실제 DMG를 교체하며, Windows 설치판을 앱이 켜진 채 업데이트한다 | 배포 서명, Ubuntu 암호 창, 실제 Mac의 앱 관리 권한, 이전 버전 복귀 |
 
 ## 실행 시점

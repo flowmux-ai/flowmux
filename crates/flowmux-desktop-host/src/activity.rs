@@ -246,6 +246,28 @@ pub fn scan(pids: &HashMap<SurfaceId, u32>) -> HashMap<SurfaceId, Provider> {
     snapshot(pids, None)
 }
 
+pub fn still_detected(pids: &HashMap<SurfaceId, u32>, id: SurfaceId, agent: &Provider) -> bool {
+    if agent.birth.is_none() {
+        return false;
+    }
+    // The shell's only child has no competing provider at the same depth.
+    // Keep the full ownership check for wrappers, peers and missing procfs data.
+    #[cfg(target_os = "linux")]
+    if let Some(&root) = pids.get(&id) {
+        let pid = agent.pid;
+        if root == pid
+            || (flowmux_procmon::read_children(root).as_deref() == Some(&[pid])
+                && flowmux_procmon::parent_pid(pid) == Some(root)
+                && flowmux_procmon::agent_name_for_pid(root).is_none()
+                && !pids.values().any(|&p| p == pid))
+        {
+            return flowmux_procmon::agent_name_for_pid(pid) == Some(&agent.name)
+                && birth(pid) == agent.birth;
+        }
+    }
+    scan(pids).get(&id) == Some(agent)
+}
+
 // Prefer the outer provider. A nested agent or another peer in the same
 // console cannot take ownership of an existing session.
 pub fn snapshot(
@@ -395,6 +417,22 @@ mod tests {
             Some("gemini")
         );
         assert_eq!(detected("node", Some("tools/build.js")), None);
+    }
+
+    #[test]
+    fn approval_rechecks_the_terminal_process_and_birth() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut child, pid) = fake(dir.path(), "agy", None, "leaf");
+        let id = SurfaceId::new();
+        let roots = HashMap::from([(id, pid)]);
+        let mut provider = scan(&roots).remove(&id).unwrap();
+        assert!(still_detected(&roots, id, &provider));
+        assert!(!still_detected(&roots, SurfaceId::new(), &provider));
+        provider.birth = provider.birth.map(|time| time + 1);
+        assert!(!still_detected(&roots, id, &provider));
+        provider.birth = birth(pid);
+        assert!(child.wait().unwrap().success());
+        assert!(!still_detected(&roots, id, &provider));
     }
 
     // npm Codex and Gemini's relaunch start the same agent as a direct child;

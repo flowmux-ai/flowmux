@@ -12,7 +12,8 @@ struct Input {
         alias = "thread_id",
         alias = "thread-id",
         alias = "sessionID",
-        alias = "sessionId"
+        alias = "sessionId",
+        alias = "conversationId"
     )]
     session_id: String,
     #[serde(rename = "taskId")]
@@ -327,10 +328,12 @@ mod tests {
         assert_eq!(root.session_id, "1700000000000_ab");
         root.parent_agent_id = Some("parent".into());
         assert!(!root.cline_root());
-        let active = Input {
-            fully_idle: Some(false),
-            ..Default::default()
-        };
+        let active: Input = serde_json::from_value(json!({
+            "conversationId": "31fb54ca-ac7c-43eb-a449-1cf605d73528",
+            "fullyIdle": false
+        }))
+        .unwrap();
+        assert_eq!(active.session_id, "31fb54ca-ac7c-43eb-a449-1cf605d73528");
         assert_eq!(
             transition("antigravity", "stop", &active).unwrap().unwrap()["event"],
             "progress_observed"

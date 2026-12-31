@@ -603,6 +603,10 @@ enum Command {
         pid: u32,
         text: String,
     },
+    AgyAllowOnce {
+        id: SurfaceId,
+        pid: u32,
+    },
     Resize {
         id: SurfaceId,
         cols: u16,
@@ -1784,6 +1788,32 @@ impl Host {
                 }
             }
             AgentScreen { id, pid, text } => return self.agent_screen(id, pid, &text),
+            AgyAllowOnce { id, pid } => {
+                // The last process scan can predate a return to the shell.
+                let (Some(agent), Some(term)) = (self.detected.get(&id), self.sessions.get(&id))
+                else {
+                    return Ok(());
+                };
+                if agent.name != "antigravity"
+                    || agent.pid != pid
+                    || s.ssh.contains_key(&id)
+                    || !activity::still_detected(&s.pids, id, agent)
+                {
+                    return Ok(());
+                }
+                #[cfg(unix)]
+                if !term.process.foreground_raw(pid) {
+                    return Ok(());
+                }
+                return term
+                    .input
+                    .try_send(InputChunk {
+                        renderer: false,
+                        bytes: vec![b'1'],
+                        receipt: None,
+                    })
+                    .map_err(|_| anyhow!("Terminal input queue full or closed"));
+            }
             TitleSignal { id, title } => {
                 if !self.sessions.contains_key(&id) {
                     if browser::title(s, &mut self.titles, id, title) {

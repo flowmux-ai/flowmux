@@ -512,7 +512,7 @@ pub fn agent_name_for_pid(pid: u32) -> Option<&'static str> {
 /// child from a worker thread, so `/proc/<pid>/task/<pid>/children` (the main
 /// thread) is empty and reading only that file would miss the entire subtree.
 #[cfg(target_os = "linux")]
-fn read_children(pid: u32) -> Option<Vec<u32>> {
+pub fn read_children(pid: u32) -> Option<Vec<u32>> {
     let entries = fs::read_dir(format!("/proc/{pid}/task")).ok()?;
     let mut kids = Vec::new();
     let mut any = false;

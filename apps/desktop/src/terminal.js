@@ -4,6 +4,7 @@ import { palette } from './themes'
 import { lineText, restore, displayedCodexSession, historyBudget, historyTail, rowsBeforePrompt } from '../scrollback.cjs'
 import { compactHistory, rowReader } from '../compact.cjs'
 import { composeOnce } from '../ime.cjs'
+import { agyComposer, agyPermission } from '../agy-permission.cjs'
 import { minimap } from '../minimap.cjs'
 import { terminalFont, terminalPixels } from '../display.cjs'
 import { osc99 } from '../notifications.cjs'
@@ -51,10 +52,12 @@ const style = () => {
 }
 export function configure(value) {
   const before = style()
+  const enableAgy = value.agy_cli_auto_allow === true && options.agy_cli_auto_allow !== true
   const changedMap =
     options.terminal_minimap_enabled !== value.terminal_minimap_enabled ||
     options.terminal_minimap_width !== value.terminal_minimap_width
   options = value
+  if (enableAgy) for (const s of sessions.values()) s.checkAgy?.()
   const ms = Number.isInteger(value.cursor_blink_interval_ms)
     ? Math.max(100, Math.min(2000, value.cursor_blink_interval_ms))
     : 530
@@ -114,12 +117,16 @@ export const onNotice = (fn) => {
   notify = fn
 }
 export const getSession = (id) => sessions.get(id)
+const probeInterval = 300
 // A hook owns the state but can omit the current action or the end of a turn.
 // No polling, no scrollback, and at most one sample per 300 ms of output.
-export function observeAgent({ presence: id, pid, status_source: source, status }) {
+export function observeAgent({ presence: id, pid, name, status_source: source, status }) {
   const s = sessions.get(id)
   if (!s) return
-  const probe = source !== 'hook' || status === 'working' ? pid : undefined
+  const agy = name === 'antigravity'
+  if (!agy || s.agyGuard?.pid !== pid) s.agyGuard = null
+  s.reportScreen = source !== 'hook' || status === 'working'
+  const probe = s.reportScreen || (agy && status === 'blocked') ? pid : undefined
   // A hook can clear what the unchanged screen already showed.
   if (s.probe === probe) return s.resample?.()
   s.stopProbe?.()
@@ -128,6 +135,15 @@ export function observeAgent({ presence: id, pid, status_source: source, status 
   let timer, last
   const sample = () => {
     timer = null
+    if (agy && options.agy_cli_auto_allow === true && s.liveOutput && !s.parsing) {
+      const prompt = agyPermission(s.term)
+      if (prompt && prompt !== s.answeredAgy) {
+        s.answeredAgy = prompt
+        s.agyGuard = { pid, until: performance.now() + probeInterval }
+        send({ op: 'agyAllowOnce', id, pid })
+      }
+    }
+    if (!s.reportScreen) return
     const b = s.term.buffer.active
     const rows = []
     for (let i = b.baseY + s.term.rows - 1; i >= b.baseY && rows.length < 24; i--) {
@@ -141,9 +157,13 @@ export function observeAgent({ presence: id, pid, status_source: source, status 
     send({ op: 'agentScreen', id, pid, text })
   }
   const schedule = () => {
-    if (!timer) timer = setTimeout(sample, 300)
+    if (!s.reportScreen && options.agy_cli_auto_allow !== true) return
+    // agy can briefly restore the composer between identical requests within one sample.
+    if (s.answeredAgy && s.liveOutput && !s.parsing && agyComposer(s.term)) s.answeredAgy = undefined
+    if (!timer) timer = setTimeout(sample, probeInterval)
   }
   const listener = s.term.onWriteParsed(schedule)
+  if (agy) s.checkAgy = schedule
   s.resample = () => {
     last = undefined
     schedule()
@@ -151,7 +171,8 @@ export function observeAgent({ presence: id, pid, status_source: source, status 
   s.stopProbe = () => {
     clearTimeout(timer)
     listener.dispose()
-    s.stopProbe = s.resample = null
+    s.stopProbe = s.resample = s.checkAgy = null
+    s.answeredAgy = undefined
     s.probe = undefined
   }
   schedule()
@@ -375,6 +396,17 @@ function make(id) {
   }
   function input(data, accepted, binary = false) {
     if (term.options.disableStdin) return accepted?.(null, 'Terminal closed')
+    if ((state.checkAgy || state.agyGuard) && options.agy_cli_auto_allow === true) {
+      if (data === '1' || data === '\r' || data === '1\r') {
+        // agy can restore a draft before the user's confirmation reaches the PTY.
+        if (state.agyGuard?.until > performance.now())
+          return accepted?.(null, 'Antigravity permission already answered')
+        const menu = agyPermission(term)
+        if (menu) state.answeredAgy = menu
+      }
+      if (!data.startsWith('\x1b')) state.agyGuard = null
+    }
+    state.liveOutput = false
     if (data.endsWith('\r') && !data.endsWith('\x1b\r')) command(true)
     // Unfinished input after the last Enter or Ctrl+C. Escape sequences are keys and replies.
     if (!data.startsWith('\x1b')) state.typed = !/[\r\x03]$/.test(data)
@@ -625,13 +657,18 @@ export function terminalRequest({ id, keys, request }) {
   })
 }
 export function receive({ id, bytes, written, fixture, replay }) {
-  if (replay) return sessions.get(id)?.replay(bytes)
   if (written) return sessions.get(written)?.written()
-  const term = sessions.get(id)?.term
-  term?.write(bytes, () => {
+  const s = sessions.get(id)
+  if (!s) return
+  s.liveOutput = !replay && !fixture
+  if (replay) return s.replay(bytes)
+  // Only the last queued frame may describe the program waiting for input.
+  s.parsing = bytes
+  s.term.write(bytes, () => {
+    if (s.parsing === bytes) s.parsing = null
     if (!fixture) send({ op: 'ack', id })
     else if (fixture === 'last')
-      document.documentElement.dataset.rows = String(term.buffer.active.length - term.rows)
+      document.documentElement.dataset.rows = String(s.term.buffer.active.length - s.term.rows)
   })
 }
 

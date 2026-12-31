@@ -141,6 +141,7 @@ async function firstLaunch(app, dialog) {
       const options = read(original)
       delete options.chat_auto_allow
       delete options.desktop_chat_auto_allow_opt_in
+      delete options.agy_cli_auto_allow
       save(path.join(ready, 'options.json'), options)
     }
     // Publish the layout last and never pair it with another profile's history.

@@ -92,6 +92,7 @@ const generalFields = [
   'chat_auto_allow',
   'chat_auto_allow_agents',
   'desktop_chat_auto_allow_opt_in',
+  'agy_cli_auto_allow',
 ]
 function applyChanges(options, changes, resetGeneral) {
   if (resetGeneral) {
@@ -103,6 +104,8 @@ function applyChanges(options, changes, resetGeneral) {
   }
   if (Object.hasOwn(changes, 'chat_auto_allow') && typeof changes.chat_auto_allow !== 'boolean')
     throw Error('Invalid chat auto-allow setting')
+  if (Object.hasOwn(changes, 'agy_cli_auto_allow') && typeof changes.agy_cli_auto_allow !== 'boolean')
+    throw Error('Invalid agy CLI auto-allow setting')
   // Consecutive clicks can arrive before the renderer receives the previous save.
   if (Object.hasOwn(changes, 'chat_auto_allow_agent')) {
     const { chat_auto_allow_agent, ...rest } = changes
@@ -207,6 +210,7 @@ function profile(dir, test, screen) {
       (value.desktop_chat_auto_allow_opt_in !== true || value.chat_auto_allow !== true)
     )
       delete value.chat_auto_allow
+    if (typeof value.agy_cli_auto_allow !== 'boolean') delete value.agy_cli_auto_allow
     return value
   }
   let options = readOptions()

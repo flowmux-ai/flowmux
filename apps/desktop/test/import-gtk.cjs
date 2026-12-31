@@ -587,7 +587,10 @@ for (const pass of ['first', 'reopen']) {
   process.env.XDG_CONFIG_HOME = path.join(state, 'config')
   const config = path.join(process.env.XDG_CONFIG_HOME, 'flowmux')
   fs.mkdirSync(config, { recursive: true })
-  fs.writeFileSync(path.join(config, 'options.json'), '{"font_size":15,"chat_auto_allow":true}')
+  fs.writeFileSync(
+    path.join(config, 'options.json'),
+    JSON.stringify({ font_size: 15, chat_auto_allow: true, agy_cli_auto_allow: true }),
+  )
   process.env.XDG_STATE_HOME = state
   process.env.XDG_DATA_HOME = path.join(state, 'data')
   const agents = path.join(process.env.XDG_DATA_HOME, 'flowmux', 'agent-sessions')

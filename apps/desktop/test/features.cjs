@@ -165,7 +165,7 @@ module.exports = async ({
   const claudeCheck = "document.querySelector('input[name=chat_auto_allow_agents][value=Claude]')"
   const selectClaude = async () => {
     await wait(auto + '?.checked===false')
-    await count('.auto-warning', 1)
+    await count('.auto-warning', 2)
     await count('.auto-agents', 0)
     await js(auto + '.click()')
     // Every chat agent, as in GTK.

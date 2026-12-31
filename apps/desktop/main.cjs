@@ -1251,6 +1251,10 @@ app.whenReady().then(async () => {
   })
   ipcMain.on('desktop:command', (e, m) => {
     if (!trusted(e) || !m) return
+    if (m.op === 'agyAllowOnce') {
+      if (settings.options.agy_cli_auto_allow === true) host?.send(m)
+      return
+    }
     if (m.op === 'terminalLink')
       return openTerminalLink(m).catch((err) => post({ error: err.message }))
     if (m.op === 'terminalFile')

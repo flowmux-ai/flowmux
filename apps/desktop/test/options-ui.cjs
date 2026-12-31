@@ -75,6 +75,7 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
     cursor_blink: false,
     cursor_blink_interval_ms: 410,
     chat_auto_allow: true,
+    agy_cli_auto_allow: true,
   }
   const colors = [
     'foreground',
@@ -89,6 +90,49 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
       `Array.from(document.querySelectorAll('.opt-fields input,.opt-fields select,.opt-fields button[name],.opt-fields textarea'), e=>e.name||e.getAttribute('aria-label')).sort()`,
     )
   const reopen = process.env.FLOWMUX_TEST_REOPEN
+  async function checkAgy(tab, mode) {
+    if (process.platform !== 'linux') return
+    if (mode === 'pending') await change('agy_cli_auto_allow', false)
+    const input = (data) =>
+      js('window.flowmux.send(' + JSON.stringify({ op: 'input', id: tab, data }) + ')')
+    const received = () => fs.readFileSync(path.join(profile, 'received'), 'utf8')
+    const other = mode === 'other'
+    const script = other ? 'codex.cjs' : 'agy.cjs'
+    const agent = other ? '.agent-entry[title^="codex" i]' : '.agent-entry[title^="antigravity" i]'
+    fs.copyFileSync(path.join(__dirname, 'agy.cjs'), path.join(profile, script))
+    await input('node ' + script + (mode === 'pending' ? ' draft' : '') + '\r')
+    await count(agent, 1)
+    if (mode !== 'enabled') {
+      await delay(700)
+      assert.equal(received(), '', 'Manual permission prompt')
+      if (mode === 'pending') await change('agy_cli_auto_allow', true)
+    }
+    if (mode === 'pending' || mode === 'enabled') {
+      for (let i = 0; i < 500 && !received(); i++) await delay(10)
+      const confirm = () => {
+        for (const keys of ['1', '\r']) post({ terminal: { id: tab, keys, request: 'confirm' } })
+      }
+      if (mode === 'pending') {
+        // The manual confirmation arrives just as agy restores the draft.
+        await delay(60)
+        confirm()
+      }
+      await delay(700)
+      assert.equal(received(), '1', 'No duplicate approval or accidental draft submission')
+      if (mode === 'pending') {
+        confirm()
+        for (let i = 0; i < 50 && received() !== '11\r'; i++) await delay(20)
+        assert.equal(received(), '11\r', 'Normal typing resumes in the draft')
+      } else {
+        await input('r')
+        for (let i = 0; i < 100 && received() !== '1r1'; i++) await delay(20)
+        assert.equal(received(), '1r1', 'Same request after a brief return to the composer')
+      }
+    }
+    await input('q')
+    await count(agent, 0)
+    console.log('agy CLI response verified', mode)
+  }
   function checkIsolation(tab) {
     if (process.platform !== 'linux') return
     const proc = '/proc/' + state().pids[tab]
@@ -115,6 +159,7 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
   )
   if (!reopen) {
     // Include conditional fields and separate controls for the same setting.
+    await count('input[name=agy_cli_auto_allow]:not(:checked)', 1)
     await count('.opacity-picker input:disabled', 2)
     await count('input[name=focus_border_color]:disabled', 1)
     if (windows) await set('shell_preset', 'custom')
@@ -230,17 +275,21 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
   if (reopen) assert.equal(fs.existsSync(path.join(profile, 'history.json')), false)
   await checkLimit(id, 1500)
   if (!reopen) {
+    await checkAgy(id, 'pending')
+    await checkAgy(id, 'other')
     await click('Add tab')
     await count('.tab', 2)
     const other = await js("document.querySelector('.tab.is-active').dataset.surface")
     assert.notEqual(other, id)
     await checkLimit(other, 1500)
     checkIsolation(other)
+    await checkAgy(other, 'enabled')
     await js('window.flowmux.send(' + JSON.stringify({ op: 'close', id: other }) + ')')
     await count('.tab', 1)
     return
   }
   checkIsolation(id)
+  await checkAgy(id, 'enabled')
   if (!windows) {
     const shell = require('node:child_process').execFileSync(
       'ps',
@@ -314,6 +363,7 @@ module.exports = async ({ win, js, wait, count, click, post, paths, state, butto
   await button('Reset to defaults')
   await count('dialog', 0)
   await checkLimit(id, 5000)
+  await checkAgy(id, 'reset')
   for (const page of pages) assert.equal(page.getZoomFactor().toFixed(2), '1.00')
   const reset = saved()
   for (const name of Object.keys(values))

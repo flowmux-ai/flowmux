@@ -32,6 +32,20 @@ fn size(cols: u16, rows: u16) -> Winsize {
     }
 }
 impl Process {
+    pub fn foreground_raw(&self, pid: u32) -> bool {
+        use nix::sys::termios::{tcgetattr, LocalFlags};
+        use nix::unistd::{getpgid, tcgetpgrp, Pid};
+        let Ok(group) = getpgid(Some(Pid::from_raw(pid as i32))) else {
+            return false;
+        };
+        tcgetpgrp(&self.master) == Ok(group)
+            && tcgetattr(&self.master).is_ok_and(|mode| {
+                !mode
+                    .local_flags
+                    .intersects(LocalFlags::ICANON | LocalFlags::ECHO)
+            })
+    }
+
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
         // SAFETY: master is an open PTY and the size lives through ioctl.
         if unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size(cols, rows)) } < 0
