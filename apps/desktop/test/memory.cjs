@@ -35,7 +35,8 @@ module.exports = async (win, paths, post, state, connection) => {
     await wait(() => js('document.documentElement.dataset.rows==="5000"'))
   }
   for (let n = 1; n <= tabs; n++) {
-    const previous = new Set(paths.keys())
+    // The first shell starts while the UI loads, so its tab can already be listed.
+    const previous = new Set(n === 1 ? [] : paths.keys())
     const action = split && n <= 4 ? (n === 2 ? 'Split right' : 'Split down') : 'Add tab'
     const pane = split && n >= 4 ? (n === 4 ? 2 : 3) : 0
     if (n !== 1)
