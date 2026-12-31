@@ -2,8 +2,6 @@
 name: Desktop
 on:
   workflow_call:
-  schedule:
-    - cron: '23 18 * * *'
   workflow_dispatch:
     inputs:
       suite:
@@ -38,8 +36,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '["ubuntu-22.04"]' || '["ubuntu-22.04","windows-2025"]') }}
-        probe: ${{ fromJSON((github.event_name == 'schedule' || inputs.suite == 'extended') && '["team","reconnect","memory"]' || inputs.suite == 'recovery' && '["team","reconnect"]' || inputs.suite == 'measurements' && '["memory"]' || '["workspace","chat","browser"]') }}
+        os: [ubuntu-22.04, windows-2025]
+        # A release also measures memory. Its tag must pass before publishing.
+        probe: ${{ fromJSON(inputs.suite == 'extended' && '["team","reconnect","memory"]' || inputs.suite == 'recovery' && '["team","reconnect"]' || inputs.suite == 'measurements' && '["memory"]' || startsWith(github.ref, 'refs/tags/v') && '["workspace","chat","browser","memory"]' || '["workspace","chat","browser"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ (matrix.probe == 'team' || matrix.probe == 'reconnect') && 160 || 30 }}
     env:
@@ -124,12 +123,11 @@ jobs:
         shell: bash
         env:
           FLOWMUX_DESKTOP_CWD: ${{ github.workspace }}
-          SOAK_SECONDS: ${{ github.event_name == 'schedule' && 900 || 7200 }}
         run: |
           run=()
           if [[ "$RUNNER_OS" = Linux ]]; then run=(xvfb-run -a); fi
           case "${{ matrix.probe }}" in
-            team) FLOWMUX_TEST_TEAM=1 FLOWMUX_TEST_TEAM_SOAK_SECONDS="$SOAK_SECONDS" "${run[@]}" node test/run-native.cjs ;;
-            reconnect) FLOWMUX_TEST_RECONNECT_SOAK_SECONDS="$SOAK_SECONDS" "${run[@]}" node test/reconnect.cjs ;;
+            team) FLOWMUX_TEST_TEAM=1 FLOWMUX_TEST_TEAM_SOAK_SECONDS=7200 "${run[@]}" node test/run-native.cjs ;;
+            reconnect) FLOWMUX_TEST_RECONNECT_SOAK_SECONDS=7200 "${run[@]}" node test/reconnect.cjs ;;
             *) bash test/scenarios.sh "${{ matrix.probe }}" ;;
           esac
