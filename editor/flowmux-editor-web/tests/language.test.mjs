@@ -8,6 +8,7 @@ test("recognizes exact file names and common extensions", () => {
   assert.equal(languageForPath("/workspace/Cargo.toml"), "toml");
   assert.equal(languageForPath("src/main.rs"), "rust");
   assert.equal(languageForPath("web/app.tsx"), "typescript");
+  assert.equal(languageForPath("web/icon.svg"), "xml");
   assert.equal(languageForPath("Dockerfile"), "dockerfile");
 });
 

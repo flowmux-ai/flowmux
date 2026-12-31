@@ -55,6 +55,7 @@ const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
   scss: "scss",
   sh: "shell",
   sql: "sql",
+  svg: "xml",
   swift: "swift",
   toml: "toml",
   ts: "typescript",
